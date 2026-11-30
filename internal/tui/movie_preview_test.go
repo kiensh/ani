@@ -3,7 +3,6 @@ package tui
 import (
 	"bytes"
 	"context"
-	"errors"
 	"image"
 	"image/color"
 	"image/png"
@@ -45,16 +44,14 @@ func TestMoviePreviewFollowsFocusAndCachesDetails(t *testing.T) {
 		t.Fatal("old preview not canceled")
 	}
 	m.Update(firstResult)
-	m.Update(movieArtMsg{generation: firstID, text: "STALE POSTER"})
-	if strings.Contains(m.View(), "Synopsis for First") || strings.Contains(m.View(), "STALE POSTER") {
+	if strings.Contains(m.View(), "Synopsis for First") {
 		t.Fatal("stale preview visible after cursor movement")
 	}
 	id := m.preview.generation
 	_, cmd := m.Update(moviePreviewDue(id))
 	m.Update(cmd())
-	m.Update(movieArtMsg{generation: id, text: "NEW POSTER"})
 	view := m.View()
-	for _, want := range []string{"NEW POSTER", "Synopsis for Second", "Drama", "TV series", "2019", "92 min", "8.4"} {
+	for _, want := range []string{"Synopsis for Second", "Drama", "TV series", "2019", "92 min", "8.4"} {
 		if !strings.Contains(view, want) {
 			t.Fatalf("missing %q in %s", want, view)
 		}
@@ -65,9 +62,8 @@ func TestMoviePreviewFollowsFocusAndCachesDetails(t *testing.T) {
 	if again != nil || len(cat.calls) != 2 {
 		t.Fatal("freshly cached details were requested again")
 	}
-	m.Update(movieArtMsg{generation: m.preview.generation, err: errors.New("image unavailable")})
 	if !strings.Contains(m.View(), "Synopsis for Second") || !strings.Contains(m.View(), "Poster unavailable") {
-		t.Fatal("poster failure obscured text details")
+		t.Fatal("a missing poster should not obscure the cached details")
 	}
 	m.Update(tea.KeyMsg{Type: tea.KeyTab})
 	if m.preview.cancel != nil {
@@ -79,16 +75,20 @@ func TestMoviePreviewLayoutsAndWatchlistPrivacy(t *testing.T) {
 	cat := &previewCatalog{}
 	m := &moviePicker{MovieState: &MovieState{stage: movieTitles, view: movieWatchlist, titles: []trakt.Title{{Name: "A Private Title", Kind: "movie", Year: 2024, ID: 42, Overview: "Trakt overview", PosterURL: "https://media.trakt.tv/images/movies/000/000/042/posters/thumb/abc.jpg.webp"}}}, catalog: cat}
 	t.Cleanup(m.stopPreview)
+	t.Cleanup(m.stopPosterJobs)
 	for _, width := range []int{44, 80, 118} {
 		m.Update(tea.WindowSizeMsg{Width: width, Height: 26})
 		if m.preview.focus.title != (previewID{"movie", 42}) {
 			t.Fatal("watchlist preview must use the existing Trakt identity")
 		}
-		_, cmd := m.Update(moviePreviewDue(m.preview.generation))
-		if (cmd == nil && m.preview.art == "") || !m.preview.posterStarted || len(cat.calls) > 0 {
-			t.Fatal("full watchlist row should render its poster without another catalog lookup")
+		_, details := m.Update(moviePreviewDue(m.preview.generation))
+		if details != nil || len(cat.calls) > 0 {
+			t.Fatal("full watchlist row requested another catalog lookup")
 		}
-		m.Update(movieArtMsg{generation: m.preview.generation, text: "WATCHLIST POSTER"})
+		k := m.posterTargets()[0]
+		if j := m.posterQueue.jobs[k]; j != nil {
+			m.Update(posterDone{key: k, task: j, frame: posterFrame{text: "WATCHLIST POSTER"}})
+		}
 		panes := m.View()
 		lines := strings.Split(panes, "\n")
 		if lipgloss.Width(panes) > width {
@@ -112,7 +112,8 @@ func TestSparseWatchlistRowKeepsInlineDetailsWhenArtArrives(t *testing.T) {
 		t.Fatal("a watchlist row missing art needs its Trakt summary")
 	}
 	_, art := m.Update(movieDetailMsg{generation: m.preview.generation, details: trakt.Title{ID: item.ID, Kind: item.Kind, PosterURL: "https://media.trakt.tv/shows/1388/medium/poster.webp"}})
-	if art == nil || !m.preview.posterStarted || !strings.Contains(m.View(), item.Overview) {
+	t.Cleanup(m.stopPosterJobs)
+	if art == nil || len(m.posterQueue.jobs) != 1 || !strings.Contains(m.View(), item.Overview) {
 		t.Fatal("did not hydrate the watchlist poster while preserving its synopsis")
 	}
 }

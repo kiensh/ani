@@ -74,8 +74,8 @@ func (list browserList) content(l browserLayout) string {
 	if list.count == 0 {
 		return strings.Join(append(lines, list.empty), "\n")
 	}
-	top := clampTop(list.cursor, list.top, l.pageSize(), list.count)
-	for i := top; i < min(list.count, top+l.pageSize()); i++ {
+	top, end := l.visibleRows(list.cursor, list.top, list.count)
+	for i := top; i < end; i++ {
 		label := paletteTruncate(list.row(i), max(1, l.listW-lipgloss.Width(CursorGlyph)))
 		if i == list.cursor {
 			lines = append(lines, SelectedStyle.Render(CursorGlyph+label))
@@ -84,6 +84,13 @@ func (list browserList) content(l browserLayout) string {
 		}
 	}
 	return strings.Join(lines, "\n")
+}
+
+// visibleRows is the exact half-open window drawn by the shared list and used
+// by poster preloading; keep both in sync when the browser is resized.
+func (l browserLayout) visibleRows(cursor, top, count int) (int, int) {
+	top = clampTop(cursor, top, l.pageSize(), count)
+	return top, min(count, top+l.pageSize())
 }
 
 func browserListTitle(title string, n int) string {

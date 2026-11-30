@@ -46,7 +46,9 @@ type MovieState struct {
 	seasons          []int
 	bySeason         map[int][]trakt.Episode
 	cursor           [4]int
-	top              [4]int // keep Anime's scroll margin for each level of navigation
+	top              [4]int         // keep Anime's scroll margin for each level of navigation
+	frames           posterFrames   // bounded public artwork only; survives Tab away and back
+	details          []previewEntry // public summaries, including poster URLs for initially sparse rows
 }
 
 type moviePicker struct {
@@ -60,6 +62,7 @@ type moviePicker struct {
 	actionMenu    *listMenu // Space: just this selection's title actions
 	palette       Palette
 	preview       moviePreview
+	posterQueue   posterQueue
 	status        movieStatus // session-only Trakt evidence, never restored with navigation
 	editing       bool
 	request       int
@@ -102,7 +105,9 @@ func RunMoviePicker(query string, catalog MovieCatalog, play func(trakt.Title, *
 	defer m.stopLoad()
 	defer m.stopPreview()
 	for {
-		if _, err := tea.NewProgram(m, tea.WithAltScreen()).Run(); err != nil {
+		_, err := tea.NewProgram(m, tea.WithAltScreen()).Run()
+		m.stopPosterJobs() // no poster workers during playback or after leaving this source
+		if err != nil {
 			return "", err
 		}
 		if !m.play {
@@ -115,7 +120,7 @@ func RunMoviePicker(query string, catalog MovieCatalog, play func(trakt.Title, *
 		}
 		subtitleFile := m.subtitleFile
 		m.subtitleFile = ""
-		err := play(m.titles[m.cursor[movieTitles]], episode, subtitleFile)
+		err = play(m.titles[m.cursor[movieTitles]], episode, subtitleFile)
 		m.resumeAccount()
 		if err != nil {
 			m.problem = err.Error()
