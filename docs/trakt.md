@@ -10,9 +10,15 @@ The binary is still `ani`; **Watchpane** is the Trakt app registration. Tracking
 
 This uses device authorization, not a callback server. If you registered a different redirect URI from `http://127.0.0.1:8765/callback`, set `TRAKT_REDIRECT_URI` to the registered value for token refresh.
 
+## Command mode
+
+**:** opens the same command screen in Anime, anime releases, and Movies & TV. **Ctrl+P** also opens it, including while you're typing in a title search or list filter where `:` is literal. Type to filter commands, use **↑/↓** to select, **Enter** to run, and **Esc** to return without changing the selection. **Source** and **View** always mean the same thing; actions and account commands depend on the selected item and service. The selected item's preview stays beside the commands on wide terminals; narrow windows stack it or show just the selected title when space is tight.
+
 ## Browse movies and shows
 
 Movies & TV opens on **My Watchlist**, even if empty. **/** searches Trakt for movies and TV series; `ani --movies Breaking Bad` opens those search results directly. Use **v** to cycle **My Watchlist → Recent Releases → Watched Movies**, or pick any shelf from **: → View**. **Watched Movies** lists the distinct films you have marked watched on Trakt, not just the last 20 plays. For dated movie and episode plays, `ani trakt history` still shows recent activity. **Recent Releases** covers Trakt’s public release calendars for the last seven UTC dates: movie releases and new-series premieres, not new uploads at a playback provider. Search, releases, and episode lists require the app client ID but not a linked personal account; the two personal shelves do require sign-in.
+
+When connected, the selection preview shows **Watched** and **My Watchlist** separately for a movie. For a series it shows watched vs. aired episode counts; on an episode it shows that episode’s watched status and the **series’** watchlist membership. A pending or unavailable account read is not treated as “no.” Browsing or opening commands never marks anything watched. Press **r** on a shelf to refresh.
 
 The same Trakt record supplies the title, year, poster, overview, genres, runtime and rating on all shelves and in search. If a list row lacks artwork or details, the focused preview can retrieve its Trakt summary **by ID**, not by title. Available posters are cached under the OS user cache directory in `ani/trakt-posters`; missing artwork does not prevent playback or tracking. WebP artwork uses Kitty graphics where available; the text-thumbnail fallback can decode WebP with `ffmpeg` on PATH.
 

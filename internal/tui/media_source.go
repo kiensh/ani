@@ -11,14 +11,8 @@ const (
 
 // Use identical entries on both sides of Tab, including the signed-out landing.
 func mediaSourceCommands(active MediaSource) []Command {
-	label := func(source MediaSource, name string) string {
-		if source == active {
-			return "● " + name
-		}
-		return name
-	}
 	return []Command{
-		{Category: "Source", Title: label(MediaAnime, "Anime"), Intent: "source:anime", Keywords: "anime MAL MyAnimeList"},
-		{Category: "Source", Title: label(MediaMovies, "Movies & TV"), Intent: "source:movies", Keywords: "films series Trakt watchlist history"},
+		{Category: "Source", Title: choiceLabel("Anime", MediaAnime == active), Intent: "source:anime", Keywords: "anime MAL MyAnimeList"},
+		{Category: "Source", Title: choiceLabel("Movies & TV", MediaMovies == active), Intent: "source:movies", Keywords: "films series Trakt watchlist history"},
 	}
 }

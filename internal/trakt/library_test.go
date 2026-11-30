@@ -18,9 +18,9 @@ import (
 )
 
 type libCall struct {
-	method, path, body, reply string
-	status                    int
-	page, pageCount           string
+	method, path, body, reply  string
+	status                     int
+	page, pageCount, itemCount string
 }
 
 func libGet(path, reply string) libCall { return libCall{method: "GET", path: path, reply: reply} }
@@ -51,7 +51,7 @@ func libraryClient(t *testing.T, calls ...libCall) *Client {
 			t.Errorf("request %d: got %s %s, want %s %s", i, r.Method, r.URL, call.method, call.path)
 		}
 		auth := ""
-		if strings.HasPrefix(want.Path, "/users/me/") || strings.HasPrefix(want.Path, "/sync/") {
+		if strings.HasPrefix(want.Path, "/users/me/") || strings.HasPrefix(want.Path, "/sync/") || strings.HasSuffix(want.Path, "/progress/watched") {
 			auth = "Bearer test-access"
 		}
 		if r.Header.Get("trakt-api-version") != "2" || r.Header.Get("trakt-api-key") != "test-client" {
@@ -76,6 +76,9 @@ func libraryClient(t *testing.T, calls ...libCall) *Client {
 		}
 		if call.pageCount != "" {
 			w.Header().Set("X-Pagination-Page-Count", call.pageCount)
+		}
+		if call.itemCount != "" {
+			w.Header().Set("X-Pagination-Item-Count", call.itemCount)
 		}
 		if call.status != 0 {
 			w.WriteHeader(call.status)

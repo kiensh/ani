@@ -14,6 +14,8 @@ type MovieAccount interface {
 	MovieTracker
 	Watchlist(context.Context) ([]trakt.Title, error)
 	WatchedMovies(context.Context) ([]trakt.Title, error)
+	IsWatched(context.Context, trakt.Title, int, int) (bool, error)
+	WatchedProgress(context.Context, trakt.Title) (trakt.ShowProgress, error)
 	Connected() bool
 	Login(context.Context, func(verificationURL, userCode string)) error
 	Logout() error
@@ -53,7 +55,17 @@ type movieAccountDoneMsg struct {
 }
 
 func (m *moviePicker) refreshAccount() {
+	m.resetStatus() // a reauthorization can replace one connected account with another
 	m.connected = m.account != nil && m.account.Connected()
+}
+
+// Playback releases the terminal, so credentials may have changed elsewhere.
+// A still-connected account can keep navigation, never cached status evidence.
+func (m *moviePicker) resumeAccount() {
+	m.refreshAccount()
+	if !m.connected {
+		m.forgetAccountShelves()
+	}
 }
 
 func (m *moviePicker) offerLogin() {

@@ -70,6 +70,16 @@ func (m *moviePicker) loadBrowse() tea.Cmd {
 	default:
 		return nil
 	}
+	if m.view.accountShelf() {
+		// Supersede any concurrent preview read of this shelf, even when
+		// refreshing the very same selected row.
+		m.stopPreview()
+		if m.view == movieWatchlist {
+			m.status.watchlist = nil
+		} else {
+			m.status.watched = nil
+		}
+	}
 	ctx, id := m.beginRequest()
 	return func() tea.Msg {
 		titles, err := fetch(ctx)
@@ -85,6 +95,17 @@ func (m *moviePicker) loadedBrowse(msg movieBrowseLoaded) {
 	if msg.err != nil {
 		m.problem = msg.err.Error()
 		return
+	}
+	// Only these complete authenticated reads prove a title is absent. Keep
+	// the evidence when navigating into search, but not across authorizations.
+	if m.connected {
+		m.expireStatus()
+		switch m.view {
+		case movieWatchlist:
+			m.status.watchlist = statusSet(msg.titles)
+		case movieWatched:
+			m.status.watched = statusSet(msg.titles)
+		}
 	}
 	selected, ok := m.focusedMovie()
 	m.titles = msg.titles
@@ -168,6 +189,7 @@ func (m *moviePicker) forgetAccountShelves() {
 // intact until the user backs out of the show; replacing them mid-drilldown
 // could silently attach those episodes to a different title.
 func (m *moviePicker) invalidateAccountShelves() {
+	m.resetStatus()
 	if m.view.accountShelf() {
 		m.shelfStale = true
 	}

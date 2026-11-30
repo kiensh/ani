@@ -59,6 +59,7 @@ type moviePicker struct {
 	track         *movieTrackForm
 	palette       Palette
 	preview       moviePreview
+	status        movieStatus // session-only Trakt evidence, never restored with navigation
 	editing       bool
 	request       int
 	cancel        context.CancelFunc
@@ -113,7 +114,9 @@ func RunMoviePicker(query string, catalog MovieCatalog, play func(trakt.Title, *
 		}
 		subtitleFile := m.subtitleFile
 		m.subtitleFile = ""
-		if err := play(m.titles[m.cursor[movieTitles]], episode, subtitleFile); err != nil {
+		err := play(m.titles[m.cursor[movieTitles]], episode, subtitleFile)
+		m.resumeAccount()
+		if err != nil {
 			m.problem = err.Error()
 		} else if m.connected {
 			m.notice = "Finished watching? Press m to mark this selection watched on Trakt."
@@ -249,20 +252,22 @@ func (m *moviePicker) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.subPrompt != nil {
 			return m, m.subtitleKey(msg)
 		}
-		if key == "tab" {
-			return m, m.leave(MediaAnime)
-		}
 		if m.palette.Active() {
 			if _, selected := m.palette.HandleKey(msg); selected {
 				return m, m.applyMovieCommand(m.palette.Selected().Intent)
 			}
 			return m, nil
 		}
+		if key == "tab" {
+			return m, m.leave(MediaAnime)
+		}
 		if key == "ctrl+c" {
 			return m, m.leave("")
 		}
 		typing := m.stage == movieSearch && m.editing && m.dialog.mode == movieAccountClosed && m.cancel == nil
-		if key == "ctrl+p" || (key == ":" && !typing) {
+		// Keep confirmation and in-flight writes modal. The optional welcome
+		// still offers commands so it never traps a source switch.
+		if m.track == nil && (m.dialog.mode == movieAccountClosed || m.dialog.mode == movieAccountOffer) && opensCommands(msg, typing) {
 			m.palette.Open(m.movieCommands())
 			return m, nil
 		}
@@ -343,6 +348,7 @@ func (m *moviePicker) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if key == "r" && m.stage == movieTitles && m.view != movieResults {
+			m.resetStatus()
 			return m, m.loadBrowse()
 		}
 		pos := &m.cursor[m.stage]
@@ -397,9 +403,9 @@ func (m *moviePicker) leave(source MediaSource) tea.Cmd {
 func (m *moviePicker) movieCommands() []Command {
 	cmds := append(mediaSourceCommands(MediaMovies), m.titleActions()...)
 	cmds = append(cmds,
-		Command{Category: "View", Title: movieWatchlist.label(), Intent: "view:watchlist", Keywords: "trakt home saved queue"},
-		Command{Category: "View", Title: movieRecent.label(), Intent: "view:recent", Keywords: "browse latest movies series"},
-		Command{Category: "View", Title: movieWatched.label(), Intent: "view:watched", Keywords: "trakt watched films history"},
+		Command{Category: "View", Title: choiceLabel(movieWatchlist.label(), m.view == movieWatchlist), Intent: "view:watchlist", Keywords: "trakt home saved queue"},
+		Command{Category: "View", Title: choiceLabel(movieRecent.label(), m.view == movieRecent), Intent: "view:recent", Keywords: "browse latest movies series"},
+		Command{Category: "View", Title: choiceLabel(movieWatched.label(), m.view == movieWatched), Intent: "view:watched", Keywords: "trakt watched films history"},
 	)
 	if m.canAttachSubtitle() {
 		cmds = append(cmds, Command{Category: "Playback", Title: "Play with subtitle file…", Intent: "play:subtitle", Keywords: "captions English local srt vtt ass ssa"})
@@ -412,11 +418,14 @@ func (m *moviePicker) movieCommands() []Command {
 	if m.connected {
 		cmds = append(cmds, Command{Category: "Account", Title: "Disconnect Trakt", Intent: "trakt:logout", Keywords: "logout sign out forget account"})
 	}
+	cmds = append(cmds, Command{Category: "Navigation", Title: "Quit", Intent: "quit", Keywords: "exit"})
 	return cmds
 }
 
 func (m *moviePicker) applyMovieCommand(intent string) tea.Cmd {
 	switch intent {
+	case "quit":
+		return m.leave("")
 	case "trakt:add-watchlist":
 		return m.openTrackForm(true)
 	case "trakt:mark-watched":
@@ -459,15 +468,24 @@ func (m *moviePicker) View() string {
 		return header + "\n" + m.subtitleView()
 	}
 	if m.palette.Active() {
-		if t, ok := m.actionTitle(); ok {
-			subject := movieTitleLabel(t)
+		var subject string
+		var preview func(int, int) string
+		if t, ok := m.focusedMovie(); ok && m.dialog.mode == movieAccountClosed {
+			subject = movieTitleLabel(t)
 			if m.stage == movieEpisodes {
 				e := m.episodes()[m.cursor[movieEpisodes]]
 				subject += fmt.Sprintf(" S%02dE%02d", e.Season, e.Number)
 			}
-			header += "\n" + TitleStyle.Render(clipANSI("Selected: "+subject, max(1, m.width-2)))
+			preview = func(w, h int) string {
+				l := m.movieLayout()
+				l.detailW, l.detailH = w, h
+				if l.coverRows+6 > h || l.coverCols > w {
+					l.coverRows = 0
+				}
+				return m.previewText(l)
+			}
 		}
-		return header + "\n" + OverlayBorderStyle.Render(m.palette.View(m.width-2, m.height-5)) + "\n" + HelpStyle.Render("Type to filter · ↑/↓ select · Enter run · Esc close")
+		return m.palette.Screen(m.width, m.height, "Movies & TV · "+m.view.label(), subject, preview)
 	}
 	if m.dialog.mode != movieAccountClosed {
 		return header + "\n" + m.accountView()

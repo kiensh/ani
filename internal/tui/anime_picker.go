@@ -999,6 +999,10 @@ func (m *animePicker) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.overlay.active() {
 			return m.handleOverlayKey(msg)
 		}
+		if opensCommands(msg, m.filter.Filtering) {
+			m.palette.Open(m.animeCommands())
+			return m, nil
+		}
 		if m.filter.Filtering {
 			return m.handleFilterKey(msg)
 		}
@@ -1374,10 +1378,6 @@ func (m *animePicker) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.filter.Filtering = true
 		m.filter.FuzzyText = ""
 		return m, nil
-	case ":":
-		// Command palette: every anime-picker action, fuzzy-searchable.
-		m.palette.Open(m.animeCommands())
-		return m, nil
 	case "L":
 		// Re-run the MAL browser OAuth flow (handled by app.Run after the TUI exits).
 		m.result.Relogin = true
@@ -1458,10 +1458,7 @@ func (m *animePicker) animeCommands() []Command {
 			view   AnimeSource
 			intent string
 		}{{SourceList, "view:mylist"}, {SourceSeason, "view:season"}} {
-			label := opt.view.String()
-			if !m.seriesView && opt.view == m.source {
-				label = "● " + label
-			}
+			label := choiceLabel(opt.view.String(), !m.seriesView && opt.view == m.source)
 			cmds = append(cmds, Command{Category: "View", Title: label, Intent: opt.intent, Keywords: "browse"})
 		}
 	}
@@ -2490,6 +2487,14 @@ func (m *animePicker) View() string {
 	if m.width == 0 {
 		return "Loading anime…"
 	}
+	if m.palette.Active() {
+		var selected string
+		var preview func(int, int) string
+		if it := m.renderItem(); it != nil && !m.loading {
+			selected, preview = it.Title, m.renderMetadataAt
+		}
+		return m.palette.Screen(m.width, m.height, "Anime · "+m.viewLabel(), selected, preview)
+	}
 	switch m.overlay.kind {
 	case animeOverlayConfirm:
 		return m.renderConfirmModal()
@@ -2497,11 +2502,9 @@ func (m *animePicker) View() string {
 		return m.renderAuthStatusModal()
 	}
 
-	// ---- LEFT pane (list / overlay / palette / series build) ----
+	// ---- LEFT pane (list / overlay / series build) ----
 	var leftContent string
-	if m.palette.Active() {
-		leftContent = m.palette.View(m.listWidth-2, m.pageSize())
-	} else if m.overlay.active() {
+	if m.overlay.active() {
 		if m.overlay.kind == animeOverlayEpisode {
 			// Number-input overlay (text prompt, not a list).
 			title := TitleStyle.Render("Episodes watched (Enter = set, Esc = back)")
@@ -2568,10 +2571,10 @@ func (m *animePicker) View() string {
 	}
 	helpText += "  : command  / filter  Enter select  q quit  j/k move"
 	switch {
-	case m.palette.Active(), m.overlay.active():
+	case m.overlay.active():
 		helpText = "Enter apply  Esc back"
 	case m.filter.Filtering:
-		helpText = "Type to filter  Enter keep  Esc clear"
+		helpText = "Type to filter  Ctrl+P commands  Enter keep  Esc clear"
 	}
 	help := HelpStyle.MaxWidth(m.width).Render(helpText)
 	if w := m.healthWarning(); w != "" {
@@ -2713,24 +2716,23 @@ func (m *animePicker) renderList() string {
 // renderMetadata builds the right pane content: cover placeholder region on top,
 // colored metadata below.
 func (m *animePicker) renderMetadata() string {
+	return m.renderMetadataAt(max(12, m.width-m.previewCol-2), m.paneHeight-2)
+}
+
+func (m *animePicker) renderMetadataAt(width, height int) string {
 	cur := m.renderItem()
 
 	lines := make([]string, 0, m.coverRows+8)
 	// No blank placeholder: show nothing until the cover loads, then show the
 	// cover at its exact rendered height. Avoids the height mismatch between a
 	// fixed placeholder and the actual cover.
-	if m.coverText != "" {
+	if m.coverText != "" && lipgloss.Height(m.coverText)+4 <= height && lipgloss.Width(m.coverText) <= width {
 		lines = append(lines, strings.Split(m.coverText+"\x1b[0m", "\n")...)
 	}
 	coverLines := len(lines) // metadata lines after this index get clipped to the pane width
 
 	if cur == nil {
-		return fitPaneHeight(strings.Join(padToHeight(lines, m.paneHeight-2), "\n"), m.paneHeight-2)
-	}
-
-	width := m.width - m.previewCol - 2
-	if width < 12 {
-		width = 12
+		return fitPaneHeight(strings.Join(lines, "\n"), height)
 	}
 
 	// Metadata lines carry survival priorities: when the pane is too short for
@@ -2755,19 +2757,26 @@ func (m *animePicker) renderMetadata() string {
 	add(TitleStyle.Render(wrapTwoLines(cur.Title, width)), 100)
 
 	progress := ui.FormatProgress(cur.WatchedEps, cur.TotalEps, m.aired.value(cur.MalID), cur.AirStatus)
-	// Render the progress core (wrapped), then append the status badge via
-	// appendBadge so the line never exceeds the pane width. The three-number
-	// form itself carries the airing status, so no "[airing]" marker — the
-	// badge fits inline far more often.
-	progressLine := ProgressStyle.Render(wrap(progress, width))
+	// Only a full MAL result can establish that a title isn't on the list.
+	// No-MAL provider hits and thin related entries carry no account status;
+	// a watched count alone doesn't distinguish Watching from Dropped, etc.
+	listStatus := "MAL: unknown"
 	if cur.ListStatus != "" {
-		if badge := ui.ColoredStatus(cur.ListStatus); badge != "" {
-			progressLine = appendBadge(progressLine, badge, width)
-		}
-	} else if cur.WatchedEps > 0 {
-		progressLine = appendBadge(progressLine, "·  Watching", width)
+		listStatus = "MAL: " + ui.ColoredStatus(cur.ListStatus)
+	} else if cur.MalID > 0 && cur.WatchedEps == 0 && m.currentItemCopy() != nil && (m.source != SourceList || m.query != "" || m.seriesView) {
+		listStatus = "MAL: Not in My List"
 	}
-	add(progressLine, 90)
+	// Give the label its own high-priority line if progress and status cannot
+	// share one. Do not lose the account state before the title's second line.
+	progressLine := ProgressStyle.Render(wrap(progress, width))
+	if progress != "" && lipgloss.Width(progressLine)+2+lipgloss.Width(listStatus) <= width {
+		add(progressLine+"  "+listStatus, 101)
+	} else {
+		add(listStatus, 101)
+		if progress != "" {
+			add(progressLine, 90)
+		}
+	}
 
 	// Score, rank, and members share one line (all short fixed-width fields,
 	// in the score's color) — except when a personal rating lengthens the
@@ -2841,7 +2850,7 @@ func (m *animePicker) renderMetadata() string {
 	// Drop the lowest-priority line (last one wins, keeping the order of
 	// equals stable) until the metadata fits what's left of the pane under the
 	// cover. The title and progress always survive.
-	budget := m.paneHeight - 2 - coverLines
+	budget := height - coverLines
 	for len(meta) > budget && budget > 0 {
 		worst := 0
 		for i, ln := range meta {
@@ -2863,27 +2872,12 @@ func (m *animePicker) renderMetadata() string {
 	for i := coverLines; i < len(lines); i++ {
 		lines[i] = clipANSI(lines[i], width)
 	}
-	return fitPaneHeight(strings.Join(lines, "\n"), m.paneHeight-2)
-}
-
-// appendBadge adds a suffix (the colored status badge, or "· Watching") to the
-// wrapped progress line without letting it exceed width cells: inline when it
-// fits after the last wrapped line, else on its own line (the pane's fixed
-// height budget absorbs it). Keeps the badge whole instead of clipped mid-way.
-func appendBadge(progressLine, badge string, width int) string {
-	last := progressLine
-	if i := strings.LastIndexByte(progressLine, '\n'); i >= 0 {
-		last = progressLine[i+1:]
-	}
-	if lipgloss.Width(last)+2+lipgloss.Width(badge) <= width {
-		return progressLine + "  " + badge
-	}
-	return progressLine + "\n" + badge
+	return fitPaneHeight(strings.Join(lines, "\n"), height)
 }
 
 // clipANSI truncates each visual line of s to at most width visible cells,
 // copying ANSI escape sequences (SGR colors) through unchanged. Per line: an
-// entry can embed newlines (appendBadge puts the status badge on its own line)
+// entry can embed newlines (for example, a wrapped progress line)
 // and each line gets the full width budget. Cell-width aware, so wide runes
 // (CJK) count as 2 — unlike the rune-based clip used for list rows, this backs
 // a width invariant rather than a rough cut.

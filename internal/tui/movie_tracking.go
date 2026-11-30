@@ -59,7 +59,7 @@ func (m *moviePicker) titleActions() []Command {
 		return nil
 	}
 	var cmds []Command
-	if m.view != movieWatchlist {
+	if listed, _ := m.status.listed(t); m.view != movieWatchlist || !listed {
 		label := "Add to My Watchlist"
 		if t.Kind == "series" {
 			label = "Add series to My Watchlist"
@@ -81,7 +81,7 @@ func (m *moviePicker) openTrackForm(watchlist bool) tea.Cmd {
 	if !ok {
 		return nil
 	}
-	if watchlist && m.view == movieWatchlist {
+	if listed, _ := m.status.listed(t); watchlist && m.view == movieWatchlist && listed {
 		m.notice = t.Name + " is already on your Trakt watchlist."
 		return nil
 	}
@@ -142,10 +142,15 @@ func (m *moviePicker) savedTrack(msg traktWriteMsg) tea.Cmd {
 	m.stopLoad()
 	m.track = nil
 	if msg.err != nil {
+		// A timeout need not mean the server declined the write. Keep the
+		// navigation intact, but recheck instead of rendering a cached no.
+		m.resetStatus()
 		m.problem = msg.err.Error()
 		return nil
 	}
 	m.invalidateAccountShelves()
+	m.status.confirmed = f // only the exact movie, series-list entry or episode
+
 	var refresh tea.Cmd
 	if m.stage == movieTitles && m.shelfStale {
 		refresh = m.loadBrowse()

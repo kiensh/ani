@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"slices"
 	"strings"
 	"unicode"
 
@@ -40,11 +41,27 @@ type Palette struct {
 	selected Command
 }
 
-// Open seeds the palette with a command list and resets input/cursor. The list
-// is shown grouped by Category (insertion order) until the user types.
+// Groups occupy the same slots in every picker; omit groups with no available
+// commands. Within a group preserve the picker's order (especially title actions).
+var commandGroups = []string{"Source", "View", "Actions", "Playback", "Filter", "Sort", "Series", "Provider", "Account", "Navigation"}
+
+func groupRank(category string) int {
+	if i := slices.Index(commandGroups, category); i >= 0 {
+		return i
+	}
+	return len(commandGroups)
+}
+
+// Open takes a snapshot of the commands without rearranging the caller's slice.
 func (p *Palette) Open(all []Command) {
-	p.all = all
-	p.filtered = all
+	p.all = slices.Clone(all)
+	slices.SortStableFunc(p.all, func(a, b Command) int {
+		if order := groupRank(a.Category) - groupRank(b.Category); order != 0 {
+			return order
+		}
+		return strings.Compare(a.Category, b.Category)
+	})
+	p.filtered = p.all
 	p.input = nil
 	p.cursor = 0
 	p.open = true
@@ -65,7 +82,7 @@ func (p *Palette) Selected() Command { return p.selected }
 // Ctrl-C close without a selection.
 func (p *Palette) HandleKey(msg tea.KeyMsg) (done, selected bool) {
 	switch msg.String() {
-	case "esc", "ctrl+c":
+	case "esc", "ctrl+c", "ctrl+p":
 		p.Close()
 		return true, false
 	case "enter":
@@ -182,14 +199,26 @@ func (p *Palette) refilter() {
 // combined header+command line list — otherwise many categories would push the
 // block past its fixed-height box.
 func (p *Palette) View(width, maxRows int) string {
-	if maxRows < 3 {
-		maxRows = 3
-	}
+	maxRows = max(1, maxRows)
 	p.rows = maxRows - 1 // reserve one row for the input line
 
-	prompt := TitleStyle.Render(":") + " " + string(p.input) +
-		lipgloss.NewStyle().Foreground(colorSelected).Render("▏")
-	lines := []string{prompt}
+	input := string(p.input)
+	if budget := width - 3; budget > 0 && lipgloss.Width(input) > budget {
+		// Show the end of long queries so the editing cursor stays visible.
+		start := len(p.input)
+		for cells := 0; start > 0; start-- {
+			cells += lipgloss.Width(string(p.input[start-1]))
+			if cells > budget-1 {
+				break
+			}
+		}
+		input = "…" + string(p.input[start:])
+	}
+	prompt := TitleStyle.Render(":") + " " + input + SelectedStyle.Render("▏")
+	lines := []string{paletteTruncate(prompt, width)}
+	if p.rows == 0 {
+		return lines[0]
+	}
 
 	if len(p.filtered) == 0 {
 		lines = append(lines, FaintStyle.Render("  no matching commands"))

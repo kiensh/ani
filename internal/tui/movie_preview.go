@@ -42,6 +42,7 @@ type moviePreview struct {
 	cancel                                     context.CancelFunc
 	art                                        string
 	posterStarted, posterFailed, detailsFailed bool
+	statusStarted                              bool
 }
 
 type moviePreviewDue int
@@ -81,7 +82,7 @@ func (m *moviePicker) stopPreview() {
 	}
 	p.focus = previewFocus{}
 	p.art = ""
-	p.posterStarted, p.posterFailed, p.detailsFailed = false, false, false
+	p.posterStarted, p.posterFailed, p.detailsFailed, p.statusStarted = false, false, false, false
 }
 
 func (m *moviePicker) focusedMovie() (trakt.Title, bool) {
@@ -94,10 +95,12 @@ func (m *moviePicker) focusedMovie() (trakt.Title, bool) {
 func (m *moviePicker) syncPreview() tea.Cmd {
 	p := &m.preview
 	t, ok := m.focusedMovie()
-	if !ok || t.ID <= 0 || m.width < 1 || m.height < 1 || m.play || m.source != "" || m.dialog.mode != movieAccountClosed || m.palette.Active() || m.track != nil || m.subPrompt != nil {
+	loadingShelf := m.cancel != nil && m.view.accountShelf() && m.stage == movieTitles
+	if !ok || t.ID <= 0 || m.width < 1 || m.height < 1 || m.play || m.source != "" || loadingShelf || m.dialog.mode != movieAccountClosed || m.track != nil || m.subPrompt != nil {
 		m.stopPreview()
 		return nil
 	}
+	m.expireStatus()
 	l := m.movieLayout()
 	key := previewFocus{previewKey(t), l.coverCols, l.coverRows}
 	if p.focus == key {
@@ -106,7 +109,7 @@ func (m *moviePicker) syncPreview() tea.Cmd {
 	m.stopPreview()
 	p.focus = key
 	_, canLoad := m.catalog.(movieDetailSource)
-	if !canLoad && t.PosterURL == "" {
+	if !canLoad && t.PosterURL == "" && (!m.connected || m.account == nil) {
 		return nil
 	}
 	p.ctx, p.cancel = context.WithCancel(context.Background())
@@ -160,7 +163,32 @@ func (m *moviePicker) updateWithPreview(msg tea.Msg) (tea.Model, tea.Cmd) {
 			ctx, id := p.ctx, p.generation
 			details = func() tea.Msg { d, err := source.TitleDetails(ctx, t); return movieDetailMsg{id, d, err} }
 		}
-		return m, tea.Batch(details, m.posterCmd(url))
+		var status tea.Cmd
+		if !p.statusStarted {
+			p.statusStarted = true
+			status = m.statusCmd(t)
+		}
+		return m, tea.Batch(details, m.posterCmd(url), status)
+	case movieWatchlistStatusMsg:
+		if valid(msg.generation) && m.connected {
+			if msg.err == nil {
+				m.status.watchlist = msg.ids
+			} else {
+				m.status.listRetry = time.Now().Add(statusBackoff)
+			}
+		}
+		return m, nil
+	case movieHistoryStatusMsg:
+		if valid(msg.generation) && m.connected && msg.key == p.focus.title {
+			if m.status.history == nil {
+				m.status.history = make(map[previewID]movieHistoryStatus)
+			}
+			if msg.err != nil {
+				msg.status = movieHistoryStatus{retry: time.Now().Add(statusBackoff)}
+			}
+			m.status.history[msg.key] = msg.status
+		}
+		return m, nil
 	case movieDetailMsg:
 		if !valid(msg.generation) {
 			return m, nil
@@ -304,12 +332,30 @@ func (m *moviePicker) previewText(l moviePaneLayout) string {
 	if d.Rating > 0 {
 		meta = append(meta, fmt.Sprintf("★ %.1f", d.Rating))
 	}
-	lines := []string{TitleStyle.Render(clipANSI(wrapTwoLines(t.Name, l.detailW), l.detailW)), FaintStyle.Render(clipANSI(strings.Join(meta, " · "), l.detailW))}
+	// Keep account facts above artwork and synopsis. A short command pane
+	// already identifies the selection in the list/header; don't use its last
+	// two rows for a wrapped title at the expense of the status answers.
+	status := m.statusLines(t)
+	if joined := strings.Join(status, " · "); lipgloss.Width(joined) <= l.detailW {
+		status = []string{joined}
+	}
+	var lines []string
+	if l.detailH > len(status) {
+		name := t.Name
+		if l.detailH > len(status)+2 {
+			name = wrapTwoLines(name, l.detailW)
+		}
+		lines = append(lines, TitleStyle.Render(clipANSI(name, l.detailW)))
+	}
+	for _, line := range status {
+		lines = append(lines, ProgressStyle.Render(clipANSI(line, l.detailW)))
+	}
 	if m.stage == movieEpisodes && len(m.episodes()) > 0 {
 		e := m.episodes()[m.cursor[movieEpisodes]]
-		lines = append(lines, ProgressStyle.Render(clipANSI(fmt.Sprintf("S%02dE%02d · %s", e.Season, e.Number, e.Name), l.detailW)))
+		lines = append(lines, TitleStyle.Render(clipANSI(fmt.Sprintf("S%02dE%02d · %s", e.Season, e.Number, e.Name), l.detailW)))
 	}
-	if p.focus.title == previewKey(t) && p.art != "" && l.coverRows > 0 {
+	lines = append(lines, FaintStyle.Render(clipANSI(strings.Join(meta, " · "), l.detailW)))
+	if p.focus.title == previewKey(t) && p.art != "" && l.coverRows > 0 && lipgloss.Width(p.art) <= l.detailW {
 		lines = append(lines, p.art+"\x1b[0m")
 	} else if p.posterFailed || (ready && t.PosterURL == "" && d.PosterURL == "" && l.coverRows > 0) {
 		lines = append(lines, FaintStyle.Render("Poster unavailable"))

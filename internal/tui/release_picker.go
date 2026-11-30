@@ -208,6 +208,10 @@ func (m *releasePicker) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.overlay.active() {
 			return m.handleOverlayKey(msg)
 		}
+		if opensCommands(msg, m.filter.Filtering) {
+			m.palette.Open(m.releaseCommands())
+			return m, nil
+		}
 		if m.filter.Filtering {
 			return m.handleFilterKey(msg)
 		}
@@ -306,10 +310,6 @@ func (m *releasePicker) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "/":
 		m.filter.Filtering = true
 		m.filter.FuzzyText = ""
-		return m, nil
-	case ":":
-		// Command palette: every release-picker action, fuzzy-searchable.
-		m.palette.Open(m.releaseCommands())
 		return m, nil
 	case " ":
 		// Open the per-release actions menu (Play / Download / Copy Magnet).
@@ -460,11 +460,11 @@ func (m *releasePicker) releaseCommands() []Command {
 	}
 	if cur := m.currentRelease(); cur != nil {
 		cmds = append(cmds,
-			Command{Category: "Release", Title: "Play focused", Intent: "play", Keywords: "stream watch"},
-			Command{Category: "Release", Title: "Download focused", Intent: "download", Keywords: "save"},
+			Command{Category: "Playback", Title: "Play focused", Intent: "play", Keywords: "stream watch"},
+			Command{Category: "Playback", Title: "Download focused", Intent: "download", Keywords: "save"},
 		)
 		if m.copyMagnet != nil {
-			cmds = append(cmds, Command{Category: "Release", Title: "Copy magnet URL", Intent: "copy-magnet", Keywords: "clipboard link"})
+			cmds = append(cmds, Command{Category: "Playback", Title: "Copy magnet URL", Intent: "copy-magnet", Keywords: "clipboard link"})
 		}
 	}
 	cmds = append(cmds,
@@ -657,6 +657,25 @@ func (m *releasePicker) View() string {
 	if m.width == 0 {
 		return "Loading releases…"
 	}
+	if m.palette.Active() {
+		var selected string
+		var preview func(int, int) string
+		if r := m.currentRelease(); r != nil {
+			selected = r.Title
+			preview = func(w, _ int) string {
+				body := m.renderPreviewAt(w)
+				if m.item == nil || m.item.MalID <= 0 {
+					return body
+				} // latest uploads and AniDB-only rows have no MAL identity
+				status := ui.ColoredStatus(m.item.ListStatus)
+				if status == "" {
+					status = "unknown"
+				}
+				return "MAL: " + status + "  " + ui.FormatProgress(m.item.WatchedEps, m.item.TotalEps, m.aired, m.item.AirStatus) + "\n" + body
+			}
+		}
+		return m.palette.Screen(m.width, m.height, "Anime · Releases", selected, preview)
+	}
 
 	// Header line 1: anime info + count. (FIXED) The line is joined outside any
 	// Width() box, so the TERMINAL wraps an over-wide one — which pushes the
@@ -697,11 +716,6 @@ func (m *releasePicker) View() string {
 	// (border included) so the fixed header/preview/help stay put.
 	var listArea string
 	switch {
-	case m.palette.Active():
-		listArea = OverlayBorderStyle.
-			Width(m.width).
-			Height(m.listHeight()).
-			Render(m.palette.View(m.width-2, m.pageSize()))
 	case m.overlay.active():
 		listArea = OverlayBorderStyle.
 			Width(m.width).
@@ -724,10 +738,10 @@ func (m *releasePicker) View() string {
 
 	helpText := rpHelpText
 	switch {
-	case m.palette.Active(), m.overlay.active():
+	case m.overlay.active():
 		helpText = "Enter apply  Esc cancel"
 	case m.filter.Filtering:
-		helpText = "Type to filter  Enter keep  Esc clear"
+		helpText = "Type to filter  Ctrl+P commands  Enter keep  Esc clear"
 	}
 	help := HelpStyle.MaxWidth(m.width).Render(helpText)
 	if m.toast != "" {
@@ -824,9 +838,10 @@ func (m *releasePicker) renderList() string {
 	return b.String()
 }
 
-func (m *releasePicker) renderPreview() string {
+func (m *releasePicker) renderPreview() string { return m.renderPreviewAt(m.width) }
+
+func (m *releasePicker) renderPreviewAt(width int) string {
 	cur := m.currentRelease()
-	width := m.width
 	if width < 20 {
 		width = 20
 	}

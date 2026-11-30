@@ -30,6 +30,12 @@ func (a *movieAccountStub) WatchedMovies(context.Context) ([]trakt.Title, error)
 	a.filmsCalls++
 	return a.films, a.filmsErr
 }
+func (a *movieAccountStub) IsWatched(context.Context, trakt.Title, int, int) (bool, error) {
+	return false, errors.New("no movie history fixture")
+}
+func (a *movieAccountStub) WatchedProgress(context.Context, trakt.Title) (trakt.ShowProgress, error) {
+	return trakt.ShowProgress{}, errors.New("no show progress fixture")
+}
 func (a *movieAccountStub) Connected() bool { return a.connected }
 func (a *movieAccountStub) Login(ctx context.Context, prompt func(string, string)) error {
 	return a.login(ctx, prompt)

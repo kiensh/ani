@@ -23,6 +23,13 @@ type HistoryItem struct {
 func (c *Client) Watchlist(ctx context.Context) ([]Title, error) {
 	var titles []Title
 	seen := make(map[titleKey]bool)
+	expected, pages := -1, -1 // optional Trakt totals; a missing page is not evidence of absence
+	finish := func() ([]Title, error) {
+		if expected >= 0 && len(titles) != expected {
+			return nil, errors.New("Trakt: incomplete watchlist")
+		}
+		return titles, nil
+	}
 	for page := 1; ; page++ {
 		var rows []mediaRow
 		path := fmt.Sprintf("/users/me/watchlist/movie,show/rank?extended=full&page=%d&limit=100", page)
@@ -35,6 +42,13 @@ func (c *Client) Watchlist(ctx context.Context) ([]Title, error) {
 		}
 		if current := h.Get("X-Pagination-Page"); current != "" && current != strconv.Itoa(page) {
 			return nil, errors.New("Trakt: returned the wrong watchlist page")
+		}
+		if raw := h.Get("X-Pagination-Item-Count"); raw != "" {
+			n, err := strconv.Atoi(raw)
+			if err != nil || n < 0 || (expected >= 0 && n != expected) {
+				return nil, errors.New("Trakt: inconsistent watchlist item count")
+			}
+			expected = n
 		}
 		before := len(titles)
 		for _, r := range rows {
@@ -54,17 +68,23 @@ func (c *Client) Watchlist(ctx context.Context) ([]Title, error) {
 		// headers are absent, continue even after a short page until [] arrives.
 		if raw := h.Get("X-Pagination-Page-Count"); raw != "" {
 			count, err := strconv.Atoi(raw)
-			if count == 0 && err == nil && page == 1 && len(rows) == 0 {
-				return titles, nil
-			}
-			if err != nil || count < page || (count > page && len(rows) == 0) {
+			if err != nil || count < 0 || (pages >= 0 && pages != count) {
 				return nil, errors.New("Trakt: invalid watchlist page count")
 			}
-			if page == count {
-				return titles, nil
+			pages = count
+		}
+		if pages >= 0 {
+			if page == 1 && pages <= 1 && len(rows) == 0 {
+				return finish()
+			}
+			if page > pages || len(rows) == 0 {
+				return nil, errors.New("Trakt: missing advertised watchlist page")
+			}
+			if page == pages {
+				return finish()
 			}
 		} else if len(rows) == 0 {
-			return titles, nil
+			return finish()
 		}
 	}
 }
@@ -222,10 +242,11 @@ func (c *Client) historyTarget(ctx context.Context, t Title, season, episode int
 func (c *Client) watched(ctx context.Context, item target) (bool, error) {
 	var rows []historyRow
 	path := fmt.Sprintf("/users/me/history/%s/%d?page=1&limit=1", item.group, item.id)
-	if err := c.do(ctx, http.MethodGet, path, nil, &rows, true); err != nil {
+	h, err := c.doWithHeaders(ctx, http.MethodGet, path, nil, &rows, true)
+	if err != nil {
 		return false, err
 	}
-	if rows != nil && len(rows) == 0 {
+	if rows != nil && len(rows) == 0 && completeAggregate(h, 0) {
 		return false, nil
 	}
 	if len(rows) == 1 {

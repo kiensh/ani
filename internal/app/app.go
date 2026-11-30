@@ -941,6 +941,8 @@ Usage:
   <anidb-id>  numeric AniDB id (e.g. 18886) -> skip straight to its releases
   (no arg)    your MAL list (logged in) or the latest uploads (not logged in)
 
+Commands:        : opens command mode; Ctrl+P also works while editing a search/filter.
+                 Type to filter, ↑/↓ to select, Enter to run, Esc to close.
 Source:          Tab switches Anime ↔ Movies & TV; both are also under : → Source.
 Anime:           Season and My List are anime views (: → View or v while browsing).
                  L connects MyAnimeList. Enter plays; d downloads a torrent.
