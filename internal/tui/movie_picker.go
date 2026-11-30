@@ -2,7 +2,6 @@ package tui
 
 import (
 	"context"
-	"fmt"
 	"slices"
 	"strings"
 	"unicode"
@@ -47,6 +46,7 @@ type MovieState struct {
 	seasons          []int
 	bySeason         map[int][]trakt.Episode
 	cursor           [4]int
+	top              [4]int // keep Anime's scroll margin for each level of navigation
 }
 
 type moviePicker struct {
@@ -57,6 +57,7 @@ type moviePicker struct {
 	connected     bool
 	dialog        movieAccountDialog
 	track         *movieTrackForm
+	actionMenu    *listMenu // Space: just this selection's title actions
 	palette       Palette
 	preview       moviePreview
 	status        movieStatus // session-only Trakt evidence, never restored with navigation
@@ -258,6 +259,9 @@ func (m *moviePicker) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, nil
 		}
+		if m.actionMenu != nil {
+			return m, m.titleActionKey(msg)
+		}
 		if key == "tab" {
 			return m, m.leave(MediaAnime)
 		}
@@ -356,19 +360,15 @@ func (m *moviePicker) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if last < 0 {
 			return m, nil
 		}
+		page := layoutBrowser(m.width, m.height).pageSize()
+		if next, ok := moveList(key, *pos, last+1, page); ok {
+			*pos = next
+			m.top[m.stage] = clampTop(next, m.top[m.stage], page, last+1)
+			return m, nil
+		}
 		switch key {
-		case "up", "k":
-			*pos = max(0, *pos-1)
-		case "down", "j":
-			*pos = min(last, *pos+1)
-		case "pgup", "ctrl+u":
-			*pos = max(0, *pos-max(1, m.height-6))
-		case "pgdown", "ctrl+d":
-			*pos = min(last, *pos+max(1, m.height-6))
 		case " ":
-			if actions := m.titleActions(); len(actions) > 0 {
-				m.palette.Open(actions)
-			}
+			m.openTitleActionMenu()
 		case "s":
 			m.openSubtitleInput()
 		case "m", "w":
@@ -458,93 +458,4 @@ func (m *moviePicker) applyMovieCommand(intent string) tea.Cmd {
 	return nil // selecting the current source leaves the picker in place
 }
 
-func (m *moviePicker) View() string {
-	status := "signed out"
-	if m.connected {
-		status = "connected"
-	}
-	header := HeaderStyle.Render("Source: Movies & TV") + ProviderStyle.Render("  ·  Catalog: Trakt") + FaintStyle.Render("  ·  Account: "+status)
-	if m.subPrompt != nil {
-		return header + "\n" + m.subtitleView()
-	}
-	if m.palette.Active() {
-		var subject string
-		var preview func(int, int) string
-		if t, ok := m.focusedMovie(); ok && m.dialog.mode == movieAccountClosed {
-			subject = movieTitleLabel(t)
-			if m.stage == movieEpisodes {
-				e := m.episodes()[m.cursor[movieEpisodes]]
-				subject += fmt.Sprintf(" S%02dE%02d", e.Season, e.Number)
-			}
-			preview = func(w, h int) string {
-				l := m.movieLayout()
-				l.detailW, l.detailH = w, h
-				if l.coverRows+6 > h || l.coverCols > w {
-					l.coverRows = 0
-				}
-				return m.previewText(l)
-			}
-		}
-		return m.palette.Screen(m.width, m.height, "Movies & TV · "+m.view.label(), subject, preview)
-	}
-	if m.dialog.mode != movieAccountClosed {
-		return header + "\n" + m.accountView()
-	}
-	if m.track != nil {
-		return header + "\n" + m.trackView()
-	}
-	lines := []string{header}
-	if m.stage == movieSearch {
-		field := "Search: " + string(m.query)
-		if m.editing {
-			field += "▏"
-		} else if len(m.query) == 0 {
-			field += FaintStyle.Render("/ to enter a title")
-		}
-		lines = append(lines, field)
-	} else {
-		lines = append(lines, m.browsePanes(m.heading()))
-		if hint := m.emptyBrowseHint(); hint != "" {
-			lines = append(lines, FaintStyle.Render(hint))
-		}
-	}
-	if m.cancel != nil {
-		lines = append(lines, FaintStyle.Render("Loading…  Esc cancels"))
-	}
-	if m.problem != "" {
-		lines = append(lines, ErrorStyle.Render(m.problem))
-	}
-	if m.notice != "" {
-		lines = append(lines, FaintStyle.Render(m.notice))
-	}
-	help := "↑/↓ select · Enter open/play · w watchlist · m watched · / search · Esc back"
-	if m.stage == movieTitles {
-		if m.view == movieResults {
-			help = "Enter open/play · Esc back · / search · v views · w watchlist · m watched · q exit"
-		} else {
-			help = "v " + m.view.nextShelf().label()
-			if m.view == movieWatchlist {
-				help += " · : Watched Movies"
-			}
-			help += " · Enter open/play · / search · r refresh · q exit"
-		}
-	}
-	if m.canAttachSubtitle() {
-		help = "s subtitle file · " + help
-	}
-	if len(m.titleActions()) > 0 {
-		help = "Space actions · " + help
-	}
-	shortcuts := ": commands · L connect Trakt · Tab switch to Anime"
-	if m.connected {
-		shortcuts = ": commands · L reauthorize Trakt · Tab switch to Anime"
-	}
-	if m.stage == movieSearch {
-		help = "/ edit title · Enter search · Ctrl+U clear · Esc back"
-		if m.editing {
-			help = "Type a title · Enter search · Ctrl+U clear · Esc back"
-			shortcuts = "Ctrl+P commands · Tab switch to Anime"
-		}
-	}
-	return strings.Join(append(lines, HelpStyle.Render(help), HelpStyle.Render(shortcuts)), "\n")
-}
+func (m *moviePicker) View() string { return renderBrowser(m.width, m.height, m) }

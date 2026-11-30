@@ -2061,7 +2061,7 @@ func TestReleasePickerEmptyEpisodeHint(t *testing.T) {
 	m.filter.Episode = 13
 	m.fetching = false
 	m.applyFilter()
-	if got := m.renderPreview(); !strings.Contains(got, "provider has no ep 13 yet") {
+	if got := m.releaseDetail(layoutBrowser(100, 24)); !strings.Contains(got, "provider has no ep 13 yet") {
 		t.Errorf("preview = %q, want the not-uploaded hint", got)
 	}
 
@@ -2071,7 +2071,7 @@ func TestReleasePickerEmptyEpisodeHint(t *testing.T) {
 	loadReleases(m2, all)
 	m2.filter.Episode = 13
 	m2.applyFilter()
-	if got := m2.renderPreview(); !strings.Contains(got, "(no releases match)") {
+	if got := m2.releaseDetail(layoutBrowser(100, 24)); !strings.Contains(got, "(no releases match)") {
 		t.Errorf("preview = %q, want the generic no-match message", got)
 	}
 }

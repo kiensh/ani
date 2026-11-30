@@ -3,12 +3,10 @@ package tui
 import (
 	"context"
 	"fmt"
-	"strings"
 	"time"
 
 	"ani/internal/trakt"
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
 )
 
 type movieDetailSource interface {
@@ -101,7 +99,7 @@ func (m *moviePicker) syncPreview() tea.Cmd {
 		return nil
 	}
 	m.expireStatus()
-	l := m.movieLayout()
+	l := layoutBrowser(m.width, m.height)
 	key := previewFocus{previewKey(t), l.coverCols, l.coverRows}
 	if p.focus == key {
 		return nil
@@ -220,73 +218,10 @@ func (m *moviePicker) updateWithPreview(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return model, tea.Batch(cmd, m.syncPreview())
 }
 
-type moviePaneLayout struct {
-	side                           bool
-	listW, listH, detailW, detailH int
-	coverCols, coverRows           int
-}
-
-func (m *moviePicker) movieLayout() moviePaneLayout {
-	w, h := max(1, m.width), max(1, m.height-5) // source, notices, two help lines
-	var l moviePaneLayout
-	if w >= 66 {
-		l.side = true
-		left := min(56, w*47/100)
-		l.listW, l.detailW = left-2, w-left-2
-		l.listH, l.detailH = max(1, h-2), max(1, h-2)
-	} else {
-		// On a phone-sized terminal put the preview below the selection. No
-		// horizontally hidden pane, and always keep the current row visible.
-		l.listW, l.detailW = max(1, w-2), max(1, w-2)
-		l.listH = max(2, min(6, (h-4)/2))
-		l.detailH = max(2, h-4-l.listH)
-	}
-	l.coverCols = min(38, l.detailW)
-	l.coverRows = min(14, max(0, l.detailH-6))
-	return l
-}
-
-func (m *moviePicker) browsePanes(heading string) string {
-	l := m.movieLayout()
-	lines := []string{TitleStyle.Render(clipANSI(heading, l.listW))}
-	count := m.rowCount()
-	pos := m.cursor[m.stage]
-	top, n := paletteWindow(pos, max(1, l.listH-1), count)
-	for i := top; i < top+n; i++ {
-		var label string
-		switch m.stage {
-		case movieTitles:
-			t := m.titles[i]
-			label = fmt.Sprintf("[%s] %s", t.Kind, t.Name)
-			if t.Year > 0 {
-				label += fmt.Sprintf(" (%d)", t.Year)
-			}
-		case movieSeasons:
-			s := m.seasons[i]
-			label = fmt.Sprintf("Season %d  ·  %d episodes", s, len(m.bySeason[s]))
-		case movieEpisodes:
-			ep := m.episodes()[i]
-			label = fmt.Sprintf("S%02dE%02d  %s", ep.Season, ep.Number, ep.Name)
-		}
-		label = clipANSI(label, max(1, l.listW-2))
-		if i == pos {
-			lines = append(lines, SelectedStyle.Render(CursorGlyph+label))
-		} else {
-			lines = append(lines, "  "+label)
-		}
-	}
-	list := ListBorderStyle.Width(l.listW).Render(fitPaneHeight(strings.Join(lines, "\n"), l.listH))
-	detail := PreviewBorderStyle.Width(l.detailW).Render(fitPaneHeight(m.previewText(l), l.detailH))
-	if l.side {
-		return lipgloss.JoinHorizontal(lipgloss.Top, list, detail)
-	}
-	return list + "\n" + detail
-}
-
-func (m *moviePicker) previewText(l moviePaneLayout) string {
+func (m *moviePicker) previewText(l browserLayout) string {
 	t, ok := m.focusedMovie()
 	if !ok {
-		return FaintStyle.Render("Title details")
+		return detailCard{note: "No item selected"}.render(l.detailW, l.detailH)
 	}
 	p := &m.preview
 	d := t // full catalog/list rows can render immediately, including private shelves
@@ -303,6 +238,9 @@ func (m *moviePicker) previewText(l moviePaneLayout) string {
 				if x.PosterURL != "" {
 					d.PosterURL = x.PosterURL
 				}
+				if x.Year > 0 {
+					d.Year = x.Year
+				}
 				if x.Genres != "" {
 					d.Genres = x.Genres
 				}
@@ -317,58 +255,34 @@ func (m *moviePicker) previewText(l moviePaneLayout) string {
 			}
 		}
 	}
-	var meta []string
+	kind := "Movie"
 	if t.Kind == "series" {
-		meta = append(meta, "TV series")
-	} else {
-		meta = append(meta, "Movie")
+		kind = "TV series"
 	}
-	if t.Year > 0 {
-		meta = append(meta, fmt.Sprint(t.Year))
-	}
-	if d.Runtime > 0 {
-		meta = append(meta, fmt.Sprintf("%d min", d.Runtime))
-	}
-	if d.Rating > 0 {
-		meta = append(meta, fmt.Sprintf("★ %.1f", d.Rating))
-	}
-	// Keep account facts above artwork and synopsis. A short command pane
-	// already identifies the selection in the list/header; don't use its last
-	// two rows for a wrapped title at the expense of the status answers.
-	status := m.statusLines(t)
-	if joined := strings.Join(status, " · "); lipgloss.Width(joined) <= l.detailW {
-		status = []string{joined}
-	}
-	var lines []string
-	if l.detailH > len(status) {
-		name := t.Name
-		if l.detailH > len(status)+2 {
-			name = wrapTwoLines(name, l.detailW)
-		}
-		lines = append(lines, TitleStyle.Render(clipANSI(name, l.detailW)))
-	}
-	for _, line := range status {
-		lines = append(lines, ProgressStyle.Render(clipANSI(line, l.detailW)))
+	card := detailCard{
+		title:    t.Name,
+		status:   m.statusLines(t),
+		score:    detailScore{average: d.Rating},
+		genres:   d.Genres,
+		release:  detailRelease{kind: kind, year: d.Year, minutes: d.Runtime},
+		overview: d.Overview,
 	}
 	if m.stage == movieEpisodes && len(m.episodes()) > 0 {
 		e := m.episodes()[m.cursor[movieEpisodes]]
-		lines = append(lines, TitleStyle.Render(clipANSI(fmt.Sprintf("S%02dE%02d · %s", e.Season, e.Number, e.Name), l.detailW)))
+		card.episode = fmt.Sprintf("S%02dE%02d · %s", e.Season, e.Number, e.Name)
 	}
-	lines = append(lines, FaintStyle.Render(clipANSI(strings.Join(meta, " · "), l.detailW)))
-	if p.focus.title == previewKey(t) && p.art != "" && l.coverRows > 0 && lipgloss.Width(p.art) <= l.detailW {
-		lines = append(lines, p.art+"\x1b[0m")
-	} else if p.posterFailed || (ready && t.PosterURL == "" && d.PosterURL == "" && l.coverRows > 0) {
-		lines = append(lines, FaintStyle.Render("Poster unavailable"))
+	if l.coverRows > 0 && p.focus.title == previewKey(t) {
+		card.poster = p.art
+		if card.poster == "" && (p.posterFailed || (ready && d.PosterURL == "")) {
+			card.posterNote = "Poster unavailable"
+		}
 	}
-	if d.Genres != "" {
-		lines = append(lines, GenresStyle.Render(clipANSI("Genres: "+d.Genres, l.detailW)))
+	if d.Overview == "" && !ready {
+		if p.detailsFailed {
+			card.note = "Details unavailable"
+		} else {
+			card.note = "Loading details…"
+		}
 	}
-	if d.Overview != "" {
-		lines = append(lines, clipANSI(wrap(d.Overview, l.detailW), l.detailW))
-	} else if !ready && p.detailsFailed {
-		lines = append(lines, FaintStyle.Render("Details unavailable"))
-	} else if !ready {
-		lines = append(lines, FaintStyle.Render("Loading details…"))
-	}
-	return strings.Join(lines, "\n")
+	return card.render(l.detailW, l.detailH)
 }

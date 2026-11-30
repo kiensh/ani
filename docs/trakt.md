@@ -12,7 +12,7 @@ This uses device authorization, not a callback server. If you registered a diffe
 
 ## Command mode
 
-**:** opens the same command screen in Anime, anime releases, and Movies & TV. **Ctrl+P** also opens it, including while you're typing in a title search or list filter where `:` is literal. Type to filter commands, use **↑/↓** to select, **Enter** to run, and **Esc** to return without changing the selection. **Source** and **View** always mean the same thing; actions and account commands depend on the selected item and service. The selected item's preview stays beside the commands on wide terminals; narrow windows stack it or show just the selected title when space is tight.
+Anime, Movies & TV, and release providers use the same browser. **:** opens commands inside its left list pane; the source header, view badges and right-hand selection preview stay in place. **Ctrl+P** also opens it, including while you're typing in a title search or list filter where `:` is literal. Type to filter commands, use **↑/↓** to select, **Enter** to run, and **Esc** to return without changing the selection. **Source** and **View** always mean the same thing; actions and account commands depend on the selected item and service. The selected item's preview stays beside the commands on wide terminals; narrow windows stack it or show just the selected title when space is tight.
 
 ## Browse movies and shows
 

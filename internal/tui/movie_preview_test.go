@@ -89,7 +89,7 @@ func TestMoviePreviewLayoutsAndWatchlistPrivacy(t *testing.T) {
 			t.Fatal("full watchlist row should render its poster without another catalog lookup")
 		}
 		m.Update(movieArtMsg{generation: m.preview.generation, text: "WATCHLIST POSTER"})
-		panes := m.browsePanes("My Watchlist")
+		panes := m.View()
 		lines := strings.Split(panes, "\n")
 		if lipgloss.Width(panes) > width {
 			t.Fatalf("%d-cell window overflow: %d", width, lipgloss.Width(panes))
@@ -97,8 +97,8 @@ func TestMoviePreviewLayoutsAndWatchlistPrivacy(t *testing.T) {
 		if !strings.Contains(panes, "A Private Title") || !strings.Contains(panes, "2024") || !strings.Contains(panes, "WATCHLIST POSTER") || !strings.Contains(panes, "Trakt overview") {
 			t.Fatal("missing immediate title details")
 		}
-		if side := strings.Count(lines[0], "╭") == 2; side != (width >= 66) {
-			t.Fatalf("wrong layout at width %d: %s", width, lines[0])
+		if side := strings.Count(lines[2], "╭") == 2; side != (width >= 66) {
+			t.Fatalf("wrong layout at width %d: %s", width, lines[2])
 		}
 	}
 }

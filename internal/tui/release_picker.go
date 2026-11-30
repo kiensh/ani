@@ -6,7 +6,6 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
 
 	"ani/internal/mal"
 	"ani/internal/playable"
@@ -245,6 +244,11 @@ func (m *releasePicker) applyLoaded(msg releasesLoadedMsg) (tea.Model, tea.Cmd) 
 }
 
 func (m *releasePicker) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if pos, ok := moveList(msg.String(), m.cursor, len(m.view), m.pageSize()); ok {
+		m.cursor = pos
+		m.fixScroll()
+		return m, nil
+	}
 	switch msg.String() {
 	case "q", "ctrl+c":
 		m.result.Quit = true
@@ -256,42 +260,6 @@ func (m *releasePicker) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, tea.Quit
 	case "tab":
 		return m.applyCommand("source:movies")
-	case "home":
-		m.cursor = 0
-		m.fixScroll()
-	case "end":
-		m.cursor = max(0, len(m.view)-1)
-		m.fixScroll()
-	case "ctrl+u":
-		m.cursor -= m.pageSize()
-		if m.cursor < 0 {
-			m.cursor = 0
-		}
-		m.fixScroll()
-	case "ctrl+d":
-		m.cursor += m.pageSize()
-		if m.cursor >= len(m.view) {
-			m.cursor = max(0, len(m.view)-1)
-		}
-		m.fixScroll()
-	case "up", "k":
-		if len(m.view) > 0 {
-			if m.cursor > 0 {
-				m.cursor--
-			} else {
-				m.cursor = len(m.view) - 1 // wrap to bottom
-			}
-			m.fixScroll()
-		}
-	case "down", "j":
-		if len(m.view) > 0 {
-			if m.cursor < len(m.view)-1 {
-				m.cursor++
-			} else {
-				m.cursor = 0 // wrap to top
-			}
-			m.fixScroll()
-		}
 	case "g":
 		m.overlay.openGroup(m.groups, m.filter.Group)
 		return m, nil
@@ -618,143 +586,13 @@ func (m *releasePicker) currentRelease() *playable.Release {
 	return m.view[m.cursor]
 }
 
-// Fixed section heights. The list fills everything these leave behind.
-const (
-	rpHeaderLines  = 2 // anime info + count, then filter badges
-	rpPreviewLines = 3 // title + detail + magnet
-	rpHelpLines    = 1
-	rpListBorders  = 2 // bordered box top + bottom
-)
-
-// listHeight is the FIXED number of rows the scrolling list area may occupy.
-// Header, badges, preview, and help are always visible (Bug 6).
-func (m *releasePicker) listHeight() int {
-	if m.height == 0 {
-		return 20
-	}
-	h := m.height - rpHeaderLines - rpPreviewLines - rpListBorders - rpHelpLines
-	if h < 1 {
-		h = 1
-	}
-	return h
-}
-
-// pageSize returns the number of list items visible inside the bordered box.
-// listHeight includes borders; content area is listHeight - 2.
-func (m *releasePicker) pageSize() int {
-	ps := m.listHeight() - 2 // subtract top+bottom border
-	if ps < 1 {
-		ps = 1
-	}
-	return ps
-}
+func (m *releasePicker) pageSize() int { return layoutBrowser(m.width, m.height).pageSize() }
 
 func (m *releasePicker) fixScroll() {
 	m.topItem = clampTop(m.cursor, m.topItem, m.pageSize(), len(m.view))
 }
 
-func (m *releasePicker) View() string {
-	if m.width == 0 {
-		return "Loading releases…"
-	}
-	if m.palette.Active() {
-		var selected string
-		var preview func(int, int) string
-		if r := m.currentRelease(); r != nil {
-			selected = r.Title
-			preview = func(w, _ int) string {
-				body := m.renderPreviewAt(w)
-				if m.item == nil || m.item.MalID <= 0 {
-					return body
-				} // latest uploads and AniDB-only rows have no MAL identity
-				status := ui.ColoredStatus(m.item.ListStatus)
-				if status == "" {
-					status = "unknown"
-				}
-				return "MAL: " + status + "  " + ui.FormatProgress(m.item.WatchedEps, m.item.TotalEps, m.aired, m.item.AirStatus) + "\n" + body
-			}
-		}
-		return m.palette.Screen(m.width, m.height, "Anime · Releases", selected, preview)
-	}
-
-	// Header line 1: anime info + count. (FIXED) The line is joined outside any
-	// Width() box, so the TERMINAL wraps an over-wide one — which pushes the
-	// fixed sections (and the list) off-screen. Truncate the info part, then the
-	// filter text, to always fit m.width.
-	h1 := animeSourceHeader(m.provider) + "  "
-	rels := fmt.Sprintf("%d rels", len(m.view))
-	filtering := m.filter.Filtering || m.filter.FuzzyText != ""
-	cursor := ""
-	if m.filter.Filtering {
-		cursor = "▏"
-	}
-	if info := ui.MALItemHeader(m.item, m.aired); info != "" {
-		budget := m.width - lipgloss.Width(h1) - lipgloss.Width("  ·  ") - len(rels)
-		if filtering {
-			budget -= len("  filter: ") + len([]rune(cursor)) // room for the filter suffix
-		}
-		if budget > 0 {
-			h1 += HeaderStyle.MaxWidth(budget).Render(info) + "  ·  "
-		}
-	}
-	h1 += FaintStyle.Render(rels)
-	if filtering {
-		budget := 0
-		if m.width > 0 {
-			budget = m.width - lipgloss.Width(h1) - len("  filter: ") - len([]rune(cursor))
-		}
-		h1 += "  " + FaintStyle.Render("filter: ") + clip(m.filter.FuzzyText, budget) + cursor
-	}
-
-	line := lipgloss.NewStyle().MaxWidth(m.width)
-	h1 = line.Render(h1)
-	// Header line 2: view and filter badges. (FIXED)
-	h2 := line.Render(m.renderBadges())
-
-	// List area: scrolls WITHIN a fixed height, bordered. While a fetch is in
-	// flight show a "Loading…" state; an overlay replaces the whole list region
-	// (border included) so the fixed header/preview/help stay put.
-	var listArea string
-	switch {
-	case m.overlay.active():
-		listArea = OverlayBorderStyle.
-			Width(m.width).
-			Height(m.listHeight()).
-			Render(m.renderOverlayContent())
-	case m.fetching:
-		listArea = ListBorderStyle.
-			Width(m.width).
-			Height(m.listHeight()).
-			Render(m.loadingText())
-	default:
-		listArea = ListBorderStyle.
-			Width(m.width).
-			Height(m.listHeight()).
-			Render(m.renderList())
-	}
-
-	// Preview of the focused release. (FIXED)
-	preview := m.renderPreview()
-
-	helpText := rpHelpText
-	switch {
-	case m.overlay.active():
-		helpText = "Enter apply  Esc cancel"
-	case m.filter.Filtering:
-		helpText = "Type to filter  Ctrl+P commands  Enter keep  Esc clear"
-	}
-	help := HelpStyle.MaxWidth(m.width).Render(helpText)
-	if m.toast != "" {
-		// Transient confirmation (e.g. "✓ Magnet copied") in place of the help line.
-		help = lipgloss.NewStyle().Foreground(colorSuccess).Bold(true).Render(m.toast)
-	} else if w := m.healthWarning(); w != "" {
-		// A down active provider replaces the help line — always visible, no
-		// layout shift. (The toast wins for its 1.2s life; the warning returns.)
-		help = ErrorStyle.Render(w)
-	}
-
-	return lipgloss.JoinVertical(lipgloss.Left, h1, h2, listArea, preview, help)
-}
+func (m *releasePicker) View() string { return renderBrowser(m.width, m.height, m) }
 
 // healthWarning is the backend-down warning for the help line: the ACTIVE
 // provider only — a down backend the user isn't using never shows here. Empty
@@ -803,80 +641,6 @@ func (m *releasePicker) renderBadges() string {
 
 const rpHelpText = "Tab source: Movies & TV  : command  Enter play  / filter  d download  Esc back  q quit  j/k move"
 
-// renderList draws the visible slice of the filtered list with a cursor glyph.
-// Each line is rendered independently with a full style reset so the selected
-// highlight never leaks into adjacent rows. The selected row gets the full
-// glyph + SelectedStyle; other rows are plain strings.
-func (m *releasePicker) renderList() string {
-	ps := m.pageSize()
-	end := m.topItem + ps
-	if end > len(m.view) {
-		end = len(m.view)
-	}
-	// Content width inside the list border: -2 (left+right border) -2 (glyph).
-	avail := m.width - 2 - len(CursorGlyph)
-	if avail < 4 {
-		avail = 4
-	}
-	var b strings.Builder
-	for i := m.topItem; i < end; i++ {
-		text := clip(ui.RenderReleaseLine(m.view[i]), avail)
-		var line string
-		if i == m.cursor {
-			line = SelectedStyle.Render(CursorGlyph + text)
-		} else {
-			line = "  " + text
-		}
-		b.WriteString(line)
-		b.WriteByte('\n')
-	}
-	// Pad with blank lines so the list ALWAYS fills the content area exactly.
-	// This prevents lipgloss.JoinVertical from collapsing the fixed layout.
-	for i := end - m.topItem; i < ps; i++ {
-		b.WriteByte('\n')
-	}
-	return b.String()
-}
-
-func (m *releasePicker) renderPreview() string { return m.renderPreviewAt(m.width) }
-
-func (m *releasePicker) renderPreviewAt(width int) string {
-	cur := m.currentRelease()
-	if width < 20 {
-		width = 20
-	}
-	// Always exactly rpPreviewLines (3) lines — truncate, never wrap.
-	lines := make([]string, 0, rpPreviewLines)
-	if cur == nil {
-		if len(m.all) == 0 && !m.fetching && m.filter.Episode > 0 {
-			// The provider had nothing for this episode at all (vs. filters
-			// hiding fetched rows) — usually "not uploaded yet", which an
-			// unexplained empty screen never says.
-			lines = append(lines, FaintStyle.Render(fmt.Sprintf("(provider has no ep %d yet — press e to pick another)", m.filter.Episode)))
-		} else {
-			lines = append(lines, FaintStyle.Render("(no releases match)"))
-		}
-	} else {
-		lines = append(lines, TitleStyle.Render(ui.Truncate(cur.Title, width)))
-		detail := ui.RenderReleaseLine(cur)
-		lines = append(lines, ProgressStyle.Render(ui.Truncate(detail, width)))
-		if magnet := cur.Magnet; magnet != "" {
-			short := magnet
-			if len([]rune(short)) > width-9 {
-				short = string([]rune(short)[:width-10]) + "…"
-			}
-			lines = append(lines, FaintStyle.Render(ui.Truncate("magnet: "+short, width)))
-		} else {
-			lines = append(lines, "")
-		}
-	}
-	// Pad to exactly rpPreviewLines.
-	for len(lines) < rpPreviewLines {
-		lines = append(lines, "")
-	}
-	return strings.Join(lines[:rpPreviewLines], "\n")
-}
-
 // renderOverlayContent renders the active overlay's inner content (no border —
 // the caller wraps it in the overlay box). Group/quality show a selectable,
 // scrolling list; episode shows a text-input prompt.
@@ -911,9 +675,9 @@ func renderListOverlayContent(title string, items []string, cursor, maxItems int
 
 	top, end := 0, n
 	if maxItems > 0 && n > maxItems {
-		avail := maxItems - 2 // reserve room for the ↑/↓ hint lines
-		if avail < 1 {
-			avail = 1
+		avail := maxItems
+		if maxItems >= 3 { // only show ↑/↓ hints if the focused item also fits
+			avail -= 2
 		}
 		top = cursor - avail/2
 		if top < 0 {
@@ -923,7 +687,7 @@ func renderListOverlayContent(title string, items []string, cursor, maxItems int
 			top = n - avail
 		}
 		end = top + avail
-		if top > 0 {
+		if top > 0 && maxItems >= 3 {
 			lines = append(lines, FaintStyle.Render("  ↑ more"))
 		}
 	}
@@ -934,7 +698,7 @@ func renderListOverlayContent(title string, items []string, cursor, maxItems int
 			lines = append(lines, "  "+items[i])
 		}
 	}
-	if end < n {
+	if end < n && maxItems >= 3 {
 		lines = append(lines, FaintStyle.Render("  ↓ more"))
 	}
 	return strings.Join(lines, "\n")

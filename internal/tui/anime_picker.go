@@ -292,9 +292,8 @@ const (
 )
 
 type animeOverlay struct {
+	listMenu
 	kind          animeOverlayKind
-	items         []string
-	cursor        int
 	text          string       // confirm-modal question
 	pendingAction StatusAction // action to apply on confirm
 }
@@ -302,36 +301,10 @@ type animeOverlay struct {
 func (o *animeOverlay) active() bool { return o.kind != animeOverlayNone }
 
 func (o *animeOverlay) open(kind animeOverlayKind, items []string, current string) {
-	o.kind = kind
-	o.items = items
-	o.cursor = 0
-	for i, it := range items {
-		if it == current {
-			o.cursor = i
-			break
-		}
-	}
+	*o = animeOverlay{kind: kind, listMenu: newListMenu(items, current, kind == animeOverlayActions)}
 }
 
-func (o *animeOverlay) close() { o.kind = animeOverlayNone; o.items = nil; o.cursor = 0 }
-
-func (o *animeOverlay) move(delta int) {
-	n := len(o.items)
-	if n == 0 {
-		return
-	}
-	o.cursor = (o.cursor + delta) % n
-	if o.cursor < 0 {
-		o.cursor += n
-	}
-}
-
-func (o *animeOverlay) selected() string {
-	if o.cursor >= 0 && o.cursor < len(o.items) {
-		return o.items[o.cursor]
-	}
-	return ""
-}
+func (o *animeOverlay) close() { *o = animeOverlay{} }
 
 // String renders an animeOverlayKind as its overlay title.
 func (k animeOverlayKind) String() string {
@@ -453,16 +426,7 @@ type animePicker struct {
 	seriesStatus string         // status filter to restore on Esc-back
 	seriesSort   string         // sort to restore on Esc-back
 
-	width, height int
-
-	// Layout, recomputed on WindowSizeMsg. All in terminal cells.
-	listWidth  int
-	paneHeight int
-	previewCol int
-	coverCol   int
-	coverRow   int
-	coverCols  int
-	coverRows  int
+	browserLayout // shared list/preview geometry, recomputed on WindowSizeMsg
 
 	result *Result
 }
@@ -945,15 +909,7 @@ func (m *animePicker) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// If the overlay is open on the fallback list, swap in the archive —
 		// keeping the cursor on the label it was on.
 		if m.overlay.kind == animeOverlaySeason {
-			sel := m.overlay.selected()
-			m.overlay.items = append([]string{mal.SeasonLater}, m.seasonArchiveItems()...)
-			m.overlay.cursor = 0
-			for i, it := range m.overlay.items {
-				if it == sel {
-					m.overlay.cursor = i
-					break
-				}
-			}
+			m.overlay.open(animeOverlaySeason, append([]string{mal.SeasonLater}, m.seasonArchiveItems()...), m.overlay.selected())
 		}
 		return m, nil
 
@@ -1276,6 +1232,11 @@ func (m *animePicker) airingProgress(avail int) string {
 }
 
 func (m *animePicker) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if pos, ok := moveList(msg.String(), m.cursor, len(m.view), m.pageSize()); ok {
+		m.cursor = pos
+		m.fixScroll()
+		return m, m.focusCmd()
+	}
 	switch msg.String() {
 	case "esc":
 		// In the related view, Esc backs out to the normal list (served from
@@ -1295,56 +1256,6 @@ func (m *animePicker) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m.setBrowseView(SourceSeason)
 		}
 		return m.setBrowseView(SourceList)
-	case "up", "k":
-		if len(m.view) > 0 {
-			if m.cursor > 0 {
-				m.cursor--
-			} else {
-				m.cursor = len(m.view) - 1 // wrap to bottom
-			}
-			m.fixScroll()
-			return m, m.focusCmd()
-		}
-	case "down", "j":
-		if len(m.view) > 0 {
-			if m.cursor < len(m.view)-1 {
-				m.cursor++
-			} else {
-				m.cursor = 0 // wrap to top
-			}
-			m.fixScroll()
-			return m, m.focusCmd()
-		}
-	case "ctrl+u":
-		if len(m.view) > 0 {
-			m.cursor -= m.pageSize()
-			if m.cursor < 0 {
-				m.cursor = 0
-			}
-			m.fixScroll()
-			return m, m.focusCmd()
-		}
-	case "ctrl+d":
-		if len(m.view) > 0 {
-			m.cursor += m.pageSize()
-			if m.cursor >= len(m.view) {
-				m.cursor = len(m.view) - 1
-			}
-			m.fixScroll()
-			return m, m.focusCmd()
-		}
-	case "home":
-		if len(m.view) > 0 {
-			m.cursor = 0
-			m.fixScroll()
-			return m, m.focusCmd()
-		}
-	case "end":
-		if len(m.view) > 0 {
-			m.cursor = len(m.view) - 1
-			m.fixScroll()
-			return m, m.focusCmd()
-		}
 	case "t":
 		m.overlay.open(animeOverlayStatus, m.statusOptions(), m.filter.Status)
 		return m, nil
@@ -1545,15 +1456,6 @@ func providerShortName(name string) string {
 		return "hianime.fm"
 	}
 	return "AnimeTosho"
-}
-
-// animeSourceHeader identifies the media source separately from its playback provider.
-func animeSourceHeader(provider string) string {
-	header := HeaderStyle.Render("Source: Anime")
-	if provider != "" {
-		header += ProviderStyle.Render("  ·  Provider: " + providerShortName(provider))
-	}
-	return header
 }
 
 // applyCommand runs a palette intent, reusing the same mutators/callbacks and
@@ -1887,27 +1789,15 @@ func (m *animePicker) handleOverlayKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 
 	// List overlays (status / season / sort / actions).
-	switch msg.String() {
-	case "esc", "ctrl+c":
-		// In a sub-menu opened from the actions group menu, Esc goes back up to
-		// the group menu instead of closing entirely.
+	switch m.overlay.handleKey(msg) {
+	case menuCancel:
+		// Esc in a sub-menu returns to the actions group.
 		if m.overlay.kind == animeOverlayStatusMenu || m.overlay.kind == animeOverlayScore {
 			return m.backToActions()
 		}
 		m.overlay.close()
-		return m, nil
-	case " ", "enter":
+	case menuChoose:
 		return m.applyOverlaySelection()
-	case "up", "k":
-		m.overlay.move(-1)
-	case "down", "j":
-		m.overlay.move(1)
-	case "home":
-		m.overlay.cursor = 0
-	case "end":
-		if n := len(m.overlay.items); n > 0 {
-			m.overlay.cursor = n - 1
-		}
 	}
 	return m, nil
 }
@@ -2280,91 +2170,7 @@ func (m *animePicker) quitCmd() tea.Cmd {
 	}
 }
 
-// recomputeLayout sets the pane sizes and the cover/preview anchor cells.
-// Layout (top→bottom): header (1), badges (1), panes (height-3), help (1).
-func (m *animePicker) recomputeLayout() {
-	w := m.width
-	h := m.height
-
-	listW := w * 60 / 100
-	if listW < 35 {
-		listW = 35
-	}
-	if listW > 60 {
-		listW = 60
-	}
-	if w-listW < 25 {
-		listW = max(10, w-25)
-	}
-	m.listWidth = listW
-	m.paneHeight = h - 3 // header (1) + badges (1) + help (1)
-	if m.paneHeight < 3 {
-		m.paneHeight = 3
-	}
-
-	m.previewCol = listW
-	m.coverCol = m.previewCol + 1
-	m.coverRow = 2 /* header + badges */ + 1 /* right pane top border */
-
-	previewContentW := w - m.previewCol - 2
-	m.coverCols = clamp(previewContentW, 8, 40)
-
-	contentH := m.paneHeight - 2
-	if contentH < 1 {
-		contentH = 1
-	}
-	coverRows := contentH
-	if coverRows > 14 {
-		coverRows = 14
-	}
-	if coverRows < 1 {
-		coverRows = 1
-	}
-	m.coverRows = coverRows
-}
-
-func (m *animePicker) pageSize() int {
-	if m.height == 0 {
-		return 20
-	}
-	ps := m.paneHeight - 2 /* borders */ - 1 /* title */
-	if ps < 1 {
-		ps = 1
-	}
-	return ps
-}
-
-// scrollOff is the minimum number of context lines kept visible above and below
-// the cursor while scrolling a list pane (vim-style scrolloff).
-const scrollOff = 7
-
-// clampTop returns the topItem that keeps cursor visible in a page of pageSize
-// items (out of total), with at least scrollOff lines of context above and
-// below. scrollOff is capped to (pageSize-1)/2 for tiny windows, and topItem is
-// clamped to [0, total-pageSize] so the list never scrolls past its ends.
-func clampTop(cursor, topItem, pageSize, total int) int {
-	ps := pageSize
-	so := scrollOff
-	if 2*so+1 > ps {
-		so = (ps - 1) / 2
-	}
-	if so < 0 {
-		so = 0
-	}
-	if cursor < topItem+so {
-		topItem = cursor - so
-	}
-	if cursor > topItem+ps-1-so {
-		topItem = cursor - (ps - 1) + so
-	}
-	if topItem < 0 {
-		topItem = 0
-	}
-	if maxTop := max(0, total-ps); topItem > maxTop {
-		topItem = maxTop
-	}
-	return topItem
-}
+func (m *animePicker) recomputeLayout() { m.browserLayout = layoutBrowser(m.width, m.height) }
 
 func (m *animePicker) fixScroll() {
 	m.topItem = clampTop(m.cursor, m.topItem, m.pageSize(), len(m.view))
@@ -2417,7 +2223,7 @@ func (m *animePicker) latestEpisodeCmd() tea.Cmd {
 
 func (m *animePicker) loadCoverCmd() tea.Cmd {
 	cur := m.renderItem() // placeholder covers load from the ring entry too
-	if cur == nil || cur.CoverURL == "" || m.cover == nil {
+	if cur == nil || cur.CoverURL == "" || m.cover == nil || m.coverRows < 1 {
 		return func() tea.Msg { return coverTextMsg{text: ""} }
 	}
 	url, malID := cur.CoverURL, cur.MalID
@@ -2483,108 +2289,7 @@ func (m *animePicker) headerText() string {
 	}
 }
 
-func (m *animePicker) View() string {
-	if m.width == 0 {
-		return "Loading anime…"
-	}
-	if m.palette.Active() {
-		var selected string
-		var preview func(int, int) string
-		if it := m.renderItem(); it != nil && !m.loading {
-			selected, preview = it.Title, m.renderMetadataAt
-		}
-		return m.palette.Screen(m.width, m.height, "Anime · "+m.viewLabel(), selected, preview)
-	}
-	switch m.overlay.kind {
-	case animeOverlayConfirm:
-		return m.renderConfirmModal()
-	case animeOverlayAuth:
-		return m.renderAuthStatusModal()
-	}
-
-	// ---- LEFT pane (list / overlay / series build) ----
-	var leftContent string
-	if m.overlay.active() {
-		if m.overlay.kind == animeOverlayEpisode {
-			// Number-input overlay (text prompt, not a list).
-			title := TitleStyle.Render("Episodes watched (Enter = set, Esc = back)")
-			input := SelectedStyle.Render("▶ " + m.overlay.text + "▏")
-			leftContent = title + "\n" + input
-		} else {
-			leftContent = renderListOverlayContent(m.overlay.kind.String(), m.overlay.items, m.overlay.cursor, m.pageSize())
-		}
-	} else if m.seriesBuilding {
-		leftContent = FaintStyle.Render(fmt.Sprintf("Loading series: %s…", m.seriesBuildingTitle))
-	} else if m.loading {
-		leftContent = FaintStyle.Render("Loading anime…")
-	} else {
-		label := "Anime"
-		if m.seriesView {
-			label = "Series"
-		}
-		title := TitleStyle.Render(label) + FaintStyle.Render(fmt.Sprintf("  (%d)", len(m.view)))
-		if m.filter.Filtering || m.filter.FuzzyText != "" {
-			label := "  " + FaintStyle.Render("filter: ")
-			cursor := ""
-			if m.filter.Filtering {
-				cursor = "▏"
-			}
-			// The pane title must never exceed its content width: lipgloss wraps
-			// over-wide content, which grows the pane past the terminal height and
-			// pushes the header off the top of the screen (seen with a long filter
-			// text). Clip the filter text to whatever room is left.
-			budget := m.listWidth - 2 - lipgloss.Width(title) - lipgloss.Width(label) - lipgloss.Width(cursor)
-			title += label + clip(m.filter.FuzzyText, budget) + cursor
-		}
-		leftContent = title + "\n" + m.renderList()
-	}
-	leftPane := ListBorderStyle.
-		Width(m.listWidth).
-		Height(m.paneHeight - 2).
-		Render(leftContent)
-
-	// ---- RIGHT pane (cover + metadata) ----
-	previewWidth := m.width - m.previewCol
-	if previewWidth < 25 {
-		previewWidth = 25
-	}
-	rightContent := ""
-	if !m.loading { // do not preview a row from the previous view during a reload
-		rightContent = m.renderMetadata()
-	}
-	rightPane := PreviewBorderStyle.
-		Width(previewWidth).
-		Height(m.paneHeight - 2).
-		Render(rightContent)
-
-	header := lipgloss.NewStyle().MaxWidth(m.width).Render(animeSourceHeader(m.provider) + "  " + m.headerText())
-	// The header's right side is the roomiest spot for the prefetch progress —
-	// avail reserves one gap cell; airingProgress already fits within it, so the
-	// right-aligning gap below is always ≥ 1.
-	if p := m.airingProgress(m.width - lipgloss.Width(header) - 1); p != "" {
-		header = header + strings.Repeat(" ", m.width-lipgloss.Width(header)-lipgloss.Width(p)) + p
-	}
-	badges := m.renderBadges()
-	helpText := "Tab source: Movies & TV"
-	if m.query == "" {
-		helpText += "  v view"
-	}
-	helpText += "  : command  / filter  Enter select  q quit  j/k move"
-	switch {
-	case m.overlay.active():
-		helpText = "Enter apply  Esc back"
-	case m.filter.Filtering:
-		helpText = "Type to filter  Ctrl+P commands  Enter keep  Esc clear"
-	}
-	help := HelpStyle.MaxWidth(m.width).Render(helpText)
-	if w := m.healthWarning(); w != "" {
-		// A down backend replaces the help line (same slot the release picker's
-		// toast uses) — always visible, no layout shift.
-		help = ErrorStyle.Render(w)
-	}
-	panes := lipgloss.JoinHorizontal(lipgloss.Top, leftPane, rightPane)
-	return lipgloss.JoinVertical(lipgloss.Left, header, badges, panes, help)
-}
+func (m *animePicker) View() string { return renderBrowser(m.width, m.height, m) }
 
 // healthWarning is the backend-down warning for the help line: the active
 // provider first, then the list source (MAL). A backend the user isn't using
@@ -2605,8 +2310,7 @@ func (m *animePicker) renderConfirmModal() string {
 	}
 	question := lipgloss.NewStyle().Bold(true).Foreground(questionColor).Render(m.overlay.text)
 	hint := lipgloss.NewStyle().Render("[Y] yes   [n] no  (Esc = no)")
-	body := ModalBorderStyle.Render(lipgloss.JoinVertical(lipgloss.Center, question, "", hint))
-	return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, body)
+	return lipgloss.JoinVertical(lipgloss.Center, question, "", hint)
 }
 
 // renderAuthStatusModal draws the centered MAL account/status overlay: login state,
@@ -2649,8 +2353,7 @@ func (m *animePicker) renderAuthStatusModal() string {
 	}
 
 	lines = append(lines, "", FaintStyle.Render("[L] re-login   [o] log out   Esc back"))
-	body := ModalBorderStyle.Render(lipgloss.JoinVertical(lipgloss.Left, lines...))
-	return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, body)
+	return lipgloss.JoinVertical(lipgloss.Left, lines...)
 }
 
 // renderBadges labels the current anime view and its filters. The season
@@ -2667,96 +2370,15 @@ func (m *animePicker) renderBadges() string {
 	return strings.Join(parts, " ")
 }
 
-// renderList draws exactly pageSize lines (the visible slice, padded with blanks)
-// so the left pane never grows past its box and the header stays pinned.
-func (m *animePicker) renderList() string {
-	if len(m.view) == 0 && m.loadErr != nil {
-		msg := fmt.Sprintf("MAL error: %v", m.loadErr)
-		if mal.IsAuthError(m.loadErr) {
-			msg += " — press L to log in"
-		}
-		// Wrap to the pane width and fit the list's line budget: the whole
-		// message stays readable (login hint included) while the pane keeps its
-		// fixed height — an over-wide single line would wrap inside the bordered
-		// box and push the header off-screen.
-		return ErrorStyle.Render(fitPaneHeight(wrap(msg, m.listWidth-2), max(1, m.pageSize())))
-	}
-	ps := m.pageSize()
-	end := m.topItem + ps
-	if end > len(m.view) {
-		end = len(m.view)
-	}
-	avail := m.listWidth - 2 - len(CursorGlyph)
-	if avail < 4 {
-		avail = 4
-	}
-	lines := make([]string, 0, ps)
-	for i := m.topItem; i < end; i++ {
-		text := ui.RenderMALLine(m.view[i])
-		// In the related view, lead each row with its relation to the base
-		// anime ("Sequel · Grand Blue Season 2") — also a searchable field.
-		if m.seriesView {
-			if rel := m.seriesLabels[m.view[i].MalID]; rel != "" {
-				text = rel + " · " + text
-			}
-		}
-		text = clip(text, avail)
-		if i == m.cursor {
-			lines = append(lines, SelectedStyle.Render(CursorGlyph+text))
-		} else {
-			lines = append(lines, "  "+text)
-		}
-	}
-	for len(lines) < ps {
-		lines = append(lines, "")
-	}
-	return strings.Join(lines, "\n")
-}
-
-// renderMetadata builds the right pane content: cover placeholder region on top,
-// colored metadata below.
 func (m *animePicker) renderMetadata() string {
-	return m.renderMetadataAt(max(12, m.width-m.previewCol-2), m.paneHeight-2)
+	return m.renderMetadataAt(m.detailW, m.detailH)
 }
 
 func (m *animePicker) renderMetadataAt(width, height int) string {
 	cur := m.renderItem()
-
-	lines := make([]string, 0, m.coverRows+8)
-	// No blank placeholder: show nothing until the cover loads, then show the
-	// cover at its exact rendered height. Avoids the height mismatch between a
-	// fixed placeholder and the actual cover.
-	if m.coverText != "" && lipgloss.Height(m.coverText)+4 <= height && lipgloss.Width(m.coverText) <= width {
-		lines = append(lines, strings.Split(m.coverText+"\x1b[0m", "\n")...)
-	}
-	coverLines := len(lines) // metadata lines after this index get clipped to the pane width
-
 	if cur == nil {
-		return fitPaneHeight(strings.Join(lines, "\n"), height)
+		return detailCard{note: "No item selected"}.render(width, height)
 	}
-
-	// Metadata lines carry survival priorities: when the pane is too short for
-	// everything (a tall cover plus a wordy entry), whole lines are dropped
-	// from the least valuable up instead of chopping the tail — which is what
-	// used to hide the Series line. Higher priority survives longer.
-	type metaLine struct {
-		text string
-		prio int
-	}
-	var meta []metaLine
-	add := func(text string, prio int) {
-		for i, ln := range strings.Split(text, "\n") {
-			p := prio
-			if i > 0 {
-				p -= 5 // a wrapped continuation drops before its first line
-			}
-			meta = append(meta, metaLine{text: ln, prio: p})
-		}
-	}
-
-	add(TitleStyle.Render(wrapTwoLines(cur.Title, width)), 100)
-
-	progress := ui.FormatProgress(cur.WatchedEps, cur.TotalEps, m.aired.value(cur.MalID), cur.AirStatus)
 	// Only a full MAL result can establish that a title isn't on the list.
 	// No-MAL provider hits and thin related entries carry no account status;
 	// a watched count alone doesn't distinguish Watching from Dropped, etc.
@@ -2766,113 +2388,17 @@ func (m *animePicker) renderMetadataAt(width, height int) string {
 	} else if cur.MalID > 0 && cur.WatchedEps == 0 && m.currentItemCopy() != nil && (m.source != SourceList || m.query != "" || m.seriesView) {
 		listStatus = "MAL: Not in My List"
 	}
-	// Give the label its own high-priority line if progress and status cannot
-	// share one. Do not lose the account state before the title's second line.
-	progressLine := ProgressStyle.Render(wrap(progress, width))
-	if progress != "" && lipgloss.Width(progressLine)+2+lipgloss.Width(listStatus) <= width {
-		add(progressLine+"  "+listStatus, 101)
-	} else {
-		add(listStatus, 101)
-		if progress != "" {
-			add(progressLine, 90)
-		}
-	}
-
-	// Score, rank, and members share one line (all short fixed-width fields,
-	// in the score's color) — except when a personal rating lengthens the
-	// score part, which is the one case that puts rank/members on its own
-	// line. Clipped, never wrapped.
-	var scorePart, rankPart string
-	if cur.MeanScore > 0 {
-		s := fmt.Sprintf("★ %.2f", cur.MeanScore)
-		if cur.Score > 0 {
-			s += fmt.Sprintf(" (your: %d)", cur.Score)
-		}
-		scorePart = ScoreStyle.Render(s)
-	} else if cur.Score > 0 {
-		scorePart = ScoreStyle.Render(fmt.Sprintf("your: %d", cur.Score))
-	}
-	if cur.Rank > 0 || cur.Members > 0 {
-		var parts []string
-		if cur.Rank > 0 {
-			parts = append(parts, fmt.Sprintf("rank #%d", cur.Rank))
-		}
-		if cur.Members > 0 {
-			parts = append(parts, fmt.Sprintf("%s users", ui.HumanCount(cur.Members)))
-		}
-		rankPart = ScoreStyle.Render(strings.Join(parts, " · "))
-	}
-	switch {
-	case scorePart != "" && rankPart != "" && cur.Score == 0:
-		// Compact single-space separators — the merged line must fit narrow
-		// panes without clipping the member count. The separator joins two
-		// already-styled parts, so style it too (a plain "·" would render in
-		// the terminal's default color between them).
-		sep := ScoreStyle.Render(" · ")
-		add(clipANSI(scorePart+sep+rankPart, width), 64)
-	case scorePart != "" && rankPart != "":
-		add(clipANSI(scorePart, width), 64)
-		add(clipANSI(rankPart, width), 20)
-	case scorePart != "":
-		add(clipANSI(scorePart, width), 64)
-	case rankPart != "":
-		add(clipANSI(rankPart, width), 20)
-	}
-
-	if cur.Genres != "" {
-		add(GenresStyle.Render(wrapTwoLines("Genres: "+cur.Genres, width)), 40)
-	}
-	if cur.Studios != "" {
-		add(StudiosStyle.Render(wrapTwoLines("Studios: "+markFavoriteStudios(cur.Studios, m.favStudios), width)), 60)
-	}
-
-	seasonType := ""
-	if cur.StartSeason != "" {
-		seasonType = "Season: " + cur.StartSeason
-		if cur.MediaType != "" {
-			seasonType += "  (" + strings.ToUpper(cur.MediaType) + ")"
-		}
-	} else if cur.MediaType != "" {
-		seasonType = "Type: " + strings.ToUpper(cur.MediaType)
-	}
-	if seasonType != "" {
-		add(FaintStyle.Render(wrap(seasonType, width)), 50)
-	}
-
-	// Has-series indicator, last in the pane: same faint style as the Season
-	// and Rank lines it sits with. The focused row's distinct relations, once
-	// its ring has warmed; anime without a series show no line at all. It
-	// outranks genres and rank/members, so a short pane drops those first.
-	if s := m.seriesSummaryLine(); s != "" {
-		add(FaintStyle.Render(s), 45)
-	}
-
-	// Drop the lowest-priority line (last one wins, keeping the order of
-	// equals stable) until the metadata fits what's left of the pane under the
-	// cover. The title and progress always survive.
-	budget := height - coverLines
-	for len(meta) > budget && budget > 0 {
-		worst := 0
-		for i, ln := range meta {
-			if ln.prio < meta[worst].prio {
-				worst = i
-			}
-		}
-		meta = append(meta[:worst], meta[worst+1:]...)
-	}
-	for _, ml := range meta {
-		lines = append(lines, ml.text)
-	}
-
-	// Clip every metadata line to the pane's content width (ANSI-aware, so the
-	// styled parts survive) — the invariant that keeps the right pane at its
-	// fixed height: lipgloss wraps any over-wide line inside the Width() box,
-	// growing the pane past the terminal. The cover placeholder lines are left
-	// untouched (kitten anchors the image to those exact cells).
-	for i := coverLines; i < len(lines); i++ {
-		lines[i] = clipANSI(lines[i], width)
-	}
-	return fitPaneHeight(strings.Join(lines, "\n"), height)
+	return detailCard{
+		poster:   m.coverText,
+		title:    cur.Title,
+		status:   []string{listStatus},
+		progress: ui.FormatProgress(cur.WatchedEps, cur.TotalEps, m.aired.value(cur.MalID), cur.AirStatus),
+		score:    detailScore{average: cur.MeanScore, personal: cur.Score, rank: cur.Rank, members: cur.Members},
+		genres:   cur.Genres,
+		studios:  markFavoriteStudios(cur.Studios, m.favStudios),
+		release:  detailRelease{season: cur.StartSeason, kind: strings.ToUpper(cur.MediaType)},
+		related:  m.seriesSummaryLine(),
+	}.render(width, height)
 }
 
 // clipANSI truncates each visual line of s to at most width visible cells,
@@ -2944,15 +2470,6 @@ func fitPaneHeight(s string, maxLines int) string {
 	}
 	return strings.Join(lines, "\n")
 }
-
-func padToHeight(lines []string, target int) []string {
-	for len(lines) < target {
-		lines = append(lines, "")
-	}
-	return lines
-}
-
-// ---- small text helpers shared by the pickers ----
 
 func clip(s string, n int) string {
 	if n <= 0 {

@@ -32,12 +32,31 @@ func movieTitleLabel(t trakt.Title) string {
 	return t.Name
 }
 
-func (f *movieTrackForm) label() string {
-	label := movieTitleLabel(f.title)
-	if e := f.episode; e != nil {
+func movieTargetLabel(t trakt.Title, e *trakt.Episode) string {
+	label := movieTitleLabel(t)
+	if e != nil {
 		label += fmt.Sprintf(" S%02dE%02d", e.Season, e.Number)
 	}
 	return label
+}
+
+func (f *movieTrackForm) label() string { return movieTargetLabel(f.title, f.episode) }
+
+// movieSelectionLabel identifies the same target in the Space menu, command
+// palette and (via movieTargetLabel) the subsequent write confirmation.
+func (m *moviePicker) movieSelectionLabel() string {
+	t, ok := m.focusedMovie()
+	if !ok || m.dialog.mode != movieAccountClosed {
+		return ""
+	}
+	var ep *trakt.Episode
+	if m.stage == movieEpisodes {
+		eps := m.episodes()
+		if i := m.cursor[movieEpisodes]; i >= 0 && i < len(eps) {
+			ep = &eps[i]
+		}
+	}
+	return movieTargetLabel(t, ep)
 }
 
 type traktWriteMsg struct {
@@ -74,6 +93,37 @@ func (m *moviePicker) titleActions() []Command {
 		cmds = append(cmds, Command{Category: "Actions", Title: label, Intent: "trakt:mark-watched", Keywords: "complete seen history trakt status m"})
 	}
 	return cmds
+}
+
+func (m *moviePicker) openTitleActionMenu() {
+	actions := m.titleActions()
+	if len(actions) == 0 {
+		return
+	}
+	labels := make([]string, len(actions))
+	for i, a := range actions {
+		labels[i] = a.Title
+	}
+	menu := newListMenu(labels, "", true)
+	m.actionMenu = &menu
+}
+
+func (m *moviePicker) titleActionKey(msg tea.KeyMsg) tea.Cmd {
+	switch m.actionMenu.handleKey(msg) {
+	case menuCancel:
+		m.actionMenu = nil
+	case menuChoose:
+		selected := m.actionMenu.selected()
+		m.actionMenu = nil
+		// Use the label, not a row number: filtering or a status reply may
+		// have changed which actions are currently available.
+		for _, a := range m.titleActions() {
+			if a.Title == selected {
+				return m.applyMovieCommand(a.Intent)
+			}
+		}
+	}
+	return nil
 }
 
 func (m *moviePicker) openTrackForm(watchlist bool) tea.Cmd {

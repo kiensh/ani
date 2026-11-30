@@ -1,11 +1,14 @@
 package tui
 
 import (
+	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"ani/internal/playable"
 	"ani/internal/ui"
+	tea "github.com/charmbracelet/bubbletea"
 )
 
 // Filter holds the release-picker filter/sort state. The zero value is "all
@@ -87,6 +90,125 @@ func fuzzyMatch(haystack, needle string) bool {
 		}
 	}
 	return j == len(n)
+}
+
+// listMenu is the selectable overlay used in both title pickers. It knows only
+// row labels: the caller decides how to apply a selection or back out of a submenu.
+type listMenu struct {
+	items   []string
+	cursor  int
+	choices []string // unfiltered labels; nil for lists that don't accept typing
+	filter  []rune
+}
+
+const listMenuHelp = "↑/↓ or j/k select · type to filter · Enter choose · Esc back"
+
+func newListMenu(items []string, current string, filterable bool) listMenu {
+	m := listMenu{items: items, cursor: max(0, slices.Index(items, current))}
+	if filterable {
+		m.choices = items
+	}
+	return m
+}
+
+func (m *listMenu) selected() string {
+	if m.cursor >= 0 && m.cursor < len(m.items) {
+		return m.items[m.cursor]
+	}
+	return ""
+}
+
+type listMenuEvent int
+
+const (
+	menuContinue listMenuEvent = iota
+	menuChoose
+	menuCancel
+)
+
+func (m *listMenu) handleKey(msg tea.KeyMsg) listMenuEvent {
+	if msg.Alt {
+		return menuContinue
+	}
+	key := msg.Type
+	// Keep the familiar list shortcuts; once typing, spaces and j/k are text.
+	// Never interpret a paste or a multi-rune text message as a navigation key.
+	if len(m.filter) == 0 && !msg.Paste {
+		switch msg.String() {
+		case "j":
+			key = tea.KeyDown
+		case "k":
+			key = tea.KeyUp
+		case " ":
+			key = tea.KeyEnter
+		}
+	}
+	switch key {
+	case tea.KeyEsc, tea.KeyCtrlC:
+		return menuCancel
+	case tea.KeyCtrlP:
+		if m.choices != nil {
+			return menuCancel
+		}
+	case tea.KeyEnter:
+		if len(m.items) > 0 {
+			return menuChoose
+		}
+	case tea.KeyUp, tea.KeyDown, tea.KeyHome, tea.KeyEnd:
+		m.cursor, _ = moveList(key.String(), m.cursor, len(m.items), 0)
+	default:
+		if m.choices == nil {
+			break
+		}
+		switch msg.Type {
+		case tea.KeyRunes:
+			for _, r := range msg.Runes {
+				if unicode.IsPrint(r) {
+					m.filter = append(m.filter, r)
+				}
+			}
+		case tea.KeySpace:
+			m.filter = append(m.filter, ' ')
+		case tea.KeyBackspace:
+			if len(m.filter) > 0 {
+				m.filter = m.filter[:len(m.filter)-1]
+			}
+		case tea.KeyCtrlU:
+			m.filter = nil
+		default:
+			return menuContinue
+		}
+		m.items, m.cursor = m.choices, 0
+		if needle := strings.ToLower(strings.TrimSpace(string(m.filter))); needle != "" {
+			m.items = nil
+			for _, label := range m.choices {
+				if fuzzyMatch(strings.ToLower(label), needle) {
+					m.items = append(m.items, label)
+				}
+			}
+		}
+	}
+	return menuContinue
+}
+
+// content renders inside the existing browser list pane, never a command screen.
+func (m *listMenu) content(title string, rows int) string {
+	if rows < 1 {
+		return ""
+	}
+	if rows == 1 && len(m.items) > 0 {
+		return SelectedStyle.Render(CursorGlyph + m.selected())
+	}
+	if len(m.filter) > 0 {
+		title += " · filter: " + string(m.filter)
+		if len(m.items) == 0 {
+			if rows == 1 {
+				return FaintStyle.Render("No matching actions")
+			}
+			return TitleStyle.Render(title) + "\n" + FaintStyle.Render("  No matching actions")
+		}
+	}
+	return renderListOverlayContent(title, m.items, m.cursor, rows-1)
 }
 
 // dropLastWord removes the last whitespace-delimited word from s along with the

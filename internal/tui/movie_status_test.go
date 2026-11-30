@@ -73,7 +73,7 @@ func expectStatus(t *testing.T, m *moviePicker, wants ...string) {
 	t.Helper()
 	// Use the same short content budget as a compact command pane. Long names
 	// and posters must not displace either account answer.
-	l := moviePaneLayout{detailW: 38, detailH: 3}
+	l := browserLayout{detailW: 38, detailH: 3}
 	v := fitPaneHeight(m.previewText(l), l.detailH)
 	for _, w := range wants {
 		if !strings.Contains(v, w) {

@@ -30,8 +30,7 @@ func newPrefetchPicker(items []mal.Item, prefetch AiredPrefetch, pageSize int) *
 	m.filter.Status = "All"
 	m.filter.Sort = "relevance"
 	loadAnime(m, items)
-	m.height = 50 // non-zero so pageSize() uses paneHeight, not the default
-	m.paneHeight = pageSize + 3
+	m.listH = pageSize + 1
 	return m
 }
 
@@ -534,7 +533,7 @@ func TestPrefetchFocusCacheHitAndFallback(t *testing.T) {
 	m.filter.Sort = "relevance"
 	loadAnime(m, items)
 	m.height = 50
-	m.paneHeight = 13 // pageSize 10
+	m.listH = 11 // pageSize 10
 
 	// Prefetch fills aired[1] (recorded at the fetch site).
 	m.aired.Record(1, 3)
@@ -624,7 +623,7 @@ func TestAiredFailedFetchRetried(t *testing.T) {
 	m.filter.Sort = "relevance"
 	loadAnime(m, items)
 	m.height = 50
-	m.paneHeight = 13 // pageSize 10
+	m.listH = 11 // pageSize 10
 
 	// Focus item 1 while the provider is down: the fetch fails.
 	m.cursor = 0

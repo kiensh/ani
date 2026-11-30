@@ -26,7 +26,7 @@ func TestMovieSearchActionsAndAccountShelfReadback(t *testing.T) {
 				m.Update(movieKey("The"))
 				m.Update(tea.KeyMsg{Type: tea.KeySpace})
 				m.Update(movieKey("Gift"))
-				if string(m.query) != "The Gift" || m.palette.Active() {
+				if string(m.query) != "The Gift" || m.palette.Active() || m.actionMenu != nil {
 					t.Fatal("Space in a query must type a space")
 				}
 				_, search := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
@@ -37,8 +37,14 @@ func TestMovieSearchActionsAndAccountShelfReadback(t *testing.T) {
 				}
 				if via == "space" {
 					m.Update(tea.KeyMsg{Type: tea.KeySpace})
+					if m.actionMenu == nil || m.palette.Active() {
+						t.Fatal("Space should open the title-action list, not commands")
+					}
 				} else {
 					m.Update(movieKey(":"))
+					if !m.palette.Active() || m.actionMenu != nil {
+						t.Fatal("colon should open the full command palette")
+					}
 				}
 				for _, label := range []string{"Selected: The Gift (2015)", "Add to My Watchlist", "Mark movie as watched"} {
 					if !strings.Contains(m.View(), label) {
@@ -135,7 +141,7 @@ func TestMovieActionsUnavailableOrCancelled(t *testing.T) {
 	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
 	m.titles = nil
 	m.Update(tea.KeyMsg{Type: tea.KeySpace})
-	if m.palette.Active() || len(m.titleActions()) != 0 {
+	if m.actionMenu != nil || m.palette.Active() || len(m.titleActions()) != 0 {
 		t.Fatal("actions offered without a selected row")
 	}
 }

@@ -291,3 +291,16 @@ func paletteTruncate(s string, width int) string {
 	}
 	return lipgloss.NewStyle().MaxWidth(width).Render(s)
 }
+
+// ':' is literal while editing a search/filter. Ctrl+P gives those editors a
+// way into the same command screen without destroying their draft.
+func opensCommands(key tea.KeyMsg, editing bool) bool {
+	return key.Type == tea.KeyCtrlP || (!editing && !key.Paste && key.String() == ":")
+}
+
+func choiceLabel(name string, active bool) string {
+	if active {
+		return "● " + name
+	}
+	return name
+}

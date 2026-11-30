@@ -189,7 +189,7 @@ func loadAnidbTitlesMap(p string, debug bool) (map[string]int, error) {
 
 	firstBuild := statErr != nil
 	if firstBuild {
-		fmt.Fprintln(os.Stderr, "Building AniDB title index (one-time, ~2 MB)…")
+		LogDebug("Building AniDB title index (one-time, ~2 MB)…\n")
 	} else {
 		dbg(debug, "DEBUG anidb-titles: refreshing stale cache (>7d)…\n")
 	}

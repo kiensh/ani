@@ -36,7 +36,7 @@ func TestCommandScreenUsesSameFrameAndKeys(t *testing.T) {
 			}
 			out := tc.picker.View()
 			lines := strings.Split(out, "\n")
-			if !strings.HasPrefix(out, "Commands") || !strings.Contains(lines[1], "Selected: Example") || !strings.Contains(lines[len(lines)-1], "Enter run") || !strings.Contains(lines[len(lines)-1], "Esc close") {
+			if !strings.HasPrefix(out, "Source:") || !strings.Contains(out, "Commands") || !strings.Contains(lines[1], "Selected: Example") || !strings.Contains(lines[len(lines)-1], "Enter run") || !strings.Contains(lines[len(lines)-1], "Esc close") {
 				t.Errorf("%s inconsistent screen:\n%s", tc.name, out)
 			}
 			if lipgloss.Width(out) > size.Width || len(lines) != size.Height {
@@ -99,7 +99,7 @@ func TestCommandGroupsAndClipping(t *testing.T) {
 	}
 	p.HandleKey(keyRunes(strings.Repeat("界", 150) + "end"))
 	for _, size := range [][2]int{{62, 24}, {100, 32}, {25, 8}, {7, 4}} {
-		out := p.Screen(size[0], size[1], "Anime", strings.Repeat("界", 100), nil)
+		out := layoutBrowser(size[0], size[1]).render(browserPage{source: MediaAnime, selected: strings.Repeat("界", 100), palette: &p})
 		if lipgloss.Width(out) > size[0] || lipgloss.Height(out) > size[1] {
 			t.Errorf("oversized %v: %dx%d", size, lipgloss.Width(out), lipgloss.Height(out))
 		}

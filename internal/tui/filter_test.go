@@ -1,9 +1,11 @@
 package tui
 
 import (
+	"strings"
 	"testing"
 
 	"ani/internal/playable"
+	tea "github.com/charmbracelet/bubbletea"
 )
 
 func mkRel(group, res string, ep int, batch bool) *playable.Release {
@@ -12,6 +14,59 @@ func mkRel(group, res string, ep int, batch bool) *playable.Release {
 		Resolution: res,
 		Episode:    ep,
 		IsBatch:    batch,
+	}
+}
+
+func TestListMenuKeysAndShortWindows(t *testing.T) {
+	labels := []string{"First", "Second", "Third", "Fourth"}
+	for _, filterable := range []bool{false, true} {
+		m := newListMenu(labels, "Second", filterable)
+		for _, step := range []struct {
+			key  tea.KeyMsg
+			want string
+		}{
+			{keyMsg('k'), "First"}, {tea.KeyMsg{Type: tea.KeyUp}, "Fourth"},
+			{keyMsg('j'), "First"}, {tea.KeyMsg{Type: tea.KeyDown}, "Second"},
+			{tea.KeyMsg{Type: tea.KeyHome}, "First"}, {tea.KeyMsg{Type: tea.KeyEnd}, "Fourth"},
+		} {
+			if result := m.handleKey(step.key); result != menuContinue || m.selected() != step.want {
+				t.Fatalf("%s: selected %q, want %q", step.key, m.selected(), step.want)
+			}
+		}
+		for h := 1; h <= len(labels)+1; h++ {
+			out := m.content("Actions", h)
+			if strings.Count(out, "\n")+1 > h || !strings.Contains(out, CursorGlyph+"Fourth") {
+				t.Errorf("lost cursor or exceeded %d-row window: %q", h, out)
+			}
+		}
+		if m.handleKey(spaceMsg()) != menuChoose || m.handleKey(enterMsg()) != menuChoose || m.handleKey(escMsg()) != menuCancel {
+			t.Fatal("Space/Enter choose and Esc cancels")
+		}
+	}
+}
+
+func TestListMenuFilterDoesNotSubmit(t *testing.T) {
+	m := newListMenu([]string{"Add to My Watchlist", "Mark movie as watched"}, "", true)
+	// Real typing (including the k in mark and the spaces), not one pasted key.
+	for _, r := range "Mark movie as watched" {
+		key := keyMsg(r)
+		if r == ' ' {
+			key = spaceMsg()
+		}
+		if m.handleKey(key) != menuContinue {
+			t.Fatalf("typing %q submitted an action", r)
+		}
+	}
+	if len(m.items) != 1 || m.selected() != "Mark movie as watched" {
+		t.Fatalf("filter did not select the action: %v", m.items)
+	}
+	m.handleKey(keyMsg('界'))
+	if m.handleKey(enterMsg()) != menuContinue || !strings.Contains(m.content("Actions", 8), "No matching actions") {
+		t.Fatal("empty match should stay in the menu without choosing an action")
+	}
+	m.handleKey(tea.KeyMsg{Type: tea.KeyBackspace})
+	if m.handleKey(enterMsg()) != menuChoose || m.selected() != "Mark movie as watched" {
+		t.Fatal("backspacing a rune did not restore the matching action")
 	}
 }
 

@@ -1,8 +1,6 @@
 package tui
 
 import (
-	"strings"
-
 	tea "github.com/charmbracelet/bubbletea"
 )
 
@@ -18,11 +16,11 @@ func ChoosePlaybackSource(subject string, sources []string) (int, error) {
 }
 
 type playbackSources struct {
-	subject string
-	sources []string
-	cursor  int // row zero is Back; repeated Enter never silently picks the first page
-	chosen  int
-	height  int
+	subject       string
+	sources       []string
+	cursor        int // row zero is Back; repeated Enter never silently picks the first page
+	chosen        int
+	width, height int
 }
 
 func (*playbackSources) Init() tea.Cmd { return nil }
@@ -30,13 +28,13 @@ func (*playbackSources) Init() tea.Cmd { return nil }
 func (m *playbackSources) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
-		m.height = msg.Height
+		m.width, m.height = msg.Width, msg.Height
 	case tea.KeyMsg:
+		if pos, ok := moveList(msg.String(), m.cursor, len(m.sources)+1, layoutBrowser(m.width, m.height).pageSize()); ok {
+			m.cursor = pos
+			return m, nil
+		}
 		switch msg.String() {
-		case "up", "k":
-			m.cursor = max(0, m.cursor-1)
-		case "down", "j":
-			m.cursor = min(len(m.sources), m.cursor+1)
 		case "esc", "q", "ctrl+c":
 			m.chosen = -1
 			return m, tea.Quit
@@ -48,26 +46,15 @@ func (m *playbackSources) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-func (m *playbackSources) View() string {
-	lines := []string{
-		HeaderStyle.Render("Choose a FlixHQ playback source"),
-		TitleStyle.Render("Trakt selection: " + m.subject),
-		"No verified match. Choose a page only if you recognize it.",
-		"This choice is for playback only; it does not change your Trakt selection.",
-		"",
-	}
-	visible := max(2, m.height-7)
-	first := max(0, m.cursor-visible+1)
-	for i := first; i < min(len(m.sources)+1, first+visible); i++ {
-		label := "Back without playing"
-		if i != 0 {
-			label = m.sources[i-1]
-		}
-		if i == m.cursor {
-			lines = append(lines, SelectedStyle.Render(CursorGlyph+label))
-		} else {
-			lines = append(lines, "  "+label)
-		}
-	}
-	return strings.Join(append(lines, HelpStyle.Render("↑/↓ select · Enter confirm · Esc back")), "\n")
+func (m *playbackSources) View() string { return renderBrowser(m.width, m.height, m) }
+
+func (m *playbackSources) browserPage(l browserLayout) browserPage {
+	return browserPage{source: MediaMovies, provider: "FlixHQ", summary: "Choose a FlixHQ playback source", badges: "Trakt selection: " + m.subject,
+		list: browserList{title: TitleStyle.Render("Playback sources"), count: len(m.sources) + 1, cursor: m.cursor, row: func(i int) string {
+			if i == 0 {
+				return "Back without playing"
+			}
+			return m.sources[i-1]
+		}},
+		preview: detailCard{title: m.subject, overview: "No verified match. Choose a page only if you recognize it. This choice is for playback only; it does not change your Trakt selection."}.render(l.detailW, l.detailH), help: "j/k move  Enter confirm  Esc back"}
 }

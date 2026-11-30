@@ -69,7 +69,7 @@ func fribbMap(debug bool) (map[string]int, error) {
 
 	firstBuild := statErr != nil
 	if firstBuild {
-		fmt.Fprintln(os.Stderr, "Building AniDB mapping from Fribb (one-time, ~7 MB)…")
+		LogDebug("Building AniDB mapping from Fribb (one-time, ~7 MB)…\n")
 	} else {
 		dbg(debug, "DEBUG fribb: refreshing stale cache (>7d)…\n")
 	}

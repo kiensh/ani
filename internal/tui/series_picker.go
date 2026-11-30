@@ -9,7 +9,6 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
 
 	"ani/internal/animetosho"
 )
@@ -33,18 +32,13 @@ type seriesPicker struct {
 	cursor  int
 	topItem int
 
-	width, height int
-	listWidth     int
-	paneHeight    int
-	coverCols     int
-	coverRows     int
+	browserLayout
 
 	// per-aid cached detail + downloaded cover file path ("" = fetched, no cover).
-	year         map[int]string
-	episodes     map[int]int
-	coverFiles   map[int]string // aid → temp file path (or "" once fetched)
-	coverText    string         // rendered cover placeholder for the focused series
-	coverHeights map[int]int    // aid → actual rendered cover height, so placeholder matches
+	year       map[int]string
+	episodes   map[int]int
+	coverFiles map[int]string // aid → temp file path (or "" once fetched)
+	coverText  string         // rendered cover placeholder for the focused series
 
 	result struct {
 		aid int
@@ -54,12 +48,11 @@ type seriesPicker struct {
 
 func newSeriesPicker(header string, series []animetosho.SeriesSummary) *seriesPicker {
 	return &seriesPicker{
-		header:       header,
-		series:       series,
-		year:         map[int]string{},
-		episodes:     map[int]int{},
-		coverFiles:   map[int]string{},
-		coverHeights: map[int]int{},
+		header:     header,
+		series:     series,
+		year:       map[int]string{},
+		episodes:   map[int]int{},
+		coverFiles: map[int]string{},
 	}
 }
 
@@ -68,8 +61,7 @@ func (m *seriesPicker) Init() tea.Cmd { return m.focusCmd() }
 func (m *seriesPicker) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
-		m.width, m.height = msg.Width, msg.Height
-		m.recomputeLayout()
+		m.browserLayout = layoutBrowser(msg.Width, msg.Height)
 		m.fixScroll()
 		return m, m.focusCmd()
 	case seriesMetaMsg:
@@ -82,11 +74,13 @@ func (m *seriesPicker) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case coverTextMsg:
 		m.coverText = msg.text
-		if msg.text != "" && msg.key > 0 {
-			m.coverHeights[msg.key] = len(strings.Split(msg.text, "\n"))
-		}
 		return m, nil
 	case tea.KeyMsg:
+		if pos, ok := moveList(msg.String(), m.cursor, len(m.series), m.pageSize()); ok {
+			m.cursor = pos
+			m.fixScroll()
+			return m, m.focusCmd()
+		}
 		switch msg.String() {
 		case "enter":
 			if len(m.series) > 0 {
@@ -97,18 +91,7 @@ func (m *seriesPicker) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "esc", "ctrl+c", "q":
 			m.result.ok = false
 			return m, tea.Quit
-		case "down", "j":
-			if m.cursor < len(m.series)-1 {
-				m.cursor++
-				m.fixScroll()
-				return m, m.focusCmd()
-			}
-		case "up", "k":
-			if m.cursor > 0 {
-				m.cursor--
-				m.fixScroll()
-				return m, m.focusCmd()
-			}
+
 		}
 	}
 	return m, nil
@@ -143,7 +126,7 @@ func (m *seriesPicker) renderCoverCmd() tea.Cmd {
 	aid := m.series[m.cursor].AnidbAID
 	path := m.coverFiles[aid]
 	cols, rows := m.coverCols, m.coverRows
-	if path == "" {
+	if path == "" || cols <= 0 || rows <= 0 {
 		return func() tea.Msg { return coverTextMsg{text: ""} }
 	}
 	return func() tea.Msg {
@@ -156,128 +139,29 @@ func (m *seriesPicker) renderCoverCmd() tea.Cmd {
 	}
 }
 
-func (m *seriesPicker) View() string {
-	if m.width == 0 {
-		return "Loading…"
-	}
-	if len(m.series) == 0 {
-		return FaintStyle.Render("No AnimeTosho series found for " + quote(m.header))
-	}
+func (m *seriesPicker) View() string { return renderBrowser(m.width, m.height, m) }
 
-	// ---- LEFT pane: series list ----
-	avail := m.listWidth - 2 - len(CursorGlyph)
-	if avail < 4 {
-		avail = 4
-	}
-	ps := m.pageSize()
-	end := m.topItem + ps
-	if end > len(m.series) {
-		end = len(m.series)
-	}
-	listLines := make([]string, 0, ps)
-	for i := m.topItem; i < end; i++ {
-		text := clip(m.series[i].Title, avail)
-		if i == m.cursor {
-			listLines = append(listLines, SelectedStyle.Render(CursorGlyph+text))
-		} else {
-			listLines = append(listLines, "  "+text)
+func (m *seriesPicker) browserPage(l browserLayout) browserPage {
+	p := browserPage{source: MediaAnime, provider: "AnimeTosho", summary: "Choose a matching series", badges: "MAL selection: " + m.header, help: "j/k move  Enter choose AniDB series  Esc cancel"}
+	p.list = browserList{title: browserListTitle("AnimeTosho series", len(m.series)), count: len(m.series), cursor: m.cursor, top: m.topItem, row: func(i int) string { return m.series[i].Title }, empty: "No AnimeTosho series found"}
+	if len(m.series) > 0 {
+		cur := m.series[m.cursor]
+		info := []string{fmt.Sprintf("AniDB #%d", cur.AnidbAID)}
+		if cur.TorrentCount > 0 {
+			info = append(info, fmt.Sprintf("%d torrents", cur.TorrentCount))
 		}
-	}
-	for len(listLines) < ps {
-		listLines = append(listLines, "")
-	}
-	title := TitleStyle.Render("AnimeTosho series") + FaintStyle.Render(fmt.Sprintf("  (%d)", len(m.series)))
-	leftPane := ListBorderStyle.
-		Width(m.listWidth).
-		Height(m.paneHeight - 2).
-		Render(title + "\n" + strings.Join(listLines, "\n"))
-
-	// ---- RIGHT pane: preview (cover + full title + disambiguators) ----
-	rightPane := PreviewBorderStyle.
-		Width(m.width - m.listWidth).
-		Height(m.paneHeight - 2).
-		Render(m.renderPreview())
-
-	help := HelpStyle.Render("Resolve AniDB id — pick the matching series   j/k nav   Enter select   Esc cancel")
-	header := HeaderStyle.Render("Could not auto-resolve " + quote(m.header) + " — choose from AnimeTosho:")
-	panes := lipgloss.JoinHorizontal(lipgloss.Top, leftPane, rightPane)
-	return lipgloss.JoinVertical(lipgloss.Left, header, panes, help)
-}
-
-// renderPreview builds the focused series' detail: cover placeholder on top, then
-// the full title and the disambiguators (aid, torrent count, latest-release date,
-// year, episode count).
-func (m *seriesPicker) renderPreview() string {
-	cur := m.series[m.cursor]
-	width := m.width - m.listWidth - 2
-	if width < 12 {
-		width = 12
-	}
-
-	lines := make([]string, 0, m.coverRows+8)
-	if m.coverText != "" {
-		lines = append(lines, strings.Split(m.coverText+"\x1b[0m", "\n")...)
-	}
-
-	lines = append(lines, TitleStyle.Render(wrapTwoLines(cur.Title, width)))
-
-	meta := []string{fmt.Sprintf("aid %d", cur.AnidbAID)}
-	if cur.TorrentCount > 0 {
-		meta = append(meta, fmt.Sprintf("%d torrents", cur.TorrentCount))
-	}
-	if lr := strings.TrimSpace(cur.LatestRelease); lr != "" {
-		meta = append(meta, "latest "+strings.Fields(lr)[0])
-	}
-	lines = append(lines, FaintStyle.Render(strings.Join(meta, "  ·  ")))
-
-	if year, ok := m.year[cur.AnidbAID]; ok && year != "" {
-		info := year
-		if eps, ok := m.episodes[cur.AnidbAID]; ok && eps > 0 {
-			info += fmt.Sprintf("  ·  %d episodes", eps)
+		if fields := strings.Fields(cur.LatestRelease); len(fields) > 0 {
+			info = append(info, "latest "+fields[0])
 		}
-		lines = append(lines, FaintStyle.Render(info))
+		if y := m.year[cur.AnidbAID]; y != "" {
+			info = append(info, y)
+		}
+		if eps := m.episodes[cur.AnidbAID]; eps > 0 {
+			info = append(info, fmt.Sprintf("%d episodes", eps))
+		}
+		p.preview = detailCard{title: cur.Title, poster: m.coverText, overview: strings.Join(info, " · ")}.render(l.detailW, l.detailH)
 	}
-
-	return fitPaneHeight(strings.Join(padToHeight(lines, m.paneHeight-2), "\n"), m.paneHeight-2)
-}
-
-// ---- layout / scroll ----
-
-func (m *seriesPicker) recomputeLayout() {
-	listW := m.width * 42 / 100
-	if listW < 24 {
-		listW = 24
-	}
-	if m.width-listW < 30 {
-		listW = max(10, m.width-30)
-	}
-	m.listWidth = listW
-	m.paneHeight = m.height - 3 // header (1) + help (1) + margin
-	if m.paneHeight < 3 {
-		m.paneHeight = 3
-	}
-	previewContentW := m.width - listW - 2
-	m.coverCols = clamp(previewContentW, 8, 36)
-	contentH := m.paneHeight - 2
-	cr := contentH - 8
-	if cr > 14 {
-		cr = 14
-	}
-	if cr < 1 {
-		cr = 1
-	}
-	m.coverRows = cr
-}
-
-func (m *seriesPicker) pageSize() int {
-	if m.height == 0 {
-		return 20
-	}
-	ps := m.paneHeight - 3 // border (2) + title line (1)
-	if ps < 1 {
-		ps = 1
-	}
-	return ps
+	return p
 }
 
 func (m *seriesPicker) fixScroll() {
