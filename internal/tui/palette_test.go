@@ -55,6 +55,33 @@ func TestPaletteFilterNarrowsAndSelects(t *testing.T) {
 	}
 }
 
+func TestPaletteSearchRanksTitlesBeforeFuzzyMatches(t *testing.T) {
+	var p Palette
+	p.Open([]Command{
+		{Category: "Account", Title: "● Add"},
+		{Category: "View", Title: "Watched Movies", Keywords: "trakt watched films history"},
+		{Category: "View", Title: "Review additions"},
+		{Category: "Actions", Title: "Add to list"},
+		{Category: "Actions", Title: "Add to favorites"},
+	})
+	p.HandleKey(keyRunes("AD"))
+	p.HandleKey(tea.KeyMsg{Type: tea.KeyEnd})
+	p.HandleKey(keyRunes("D"))
+	want := []string{"● Add", "Add to list", "Add to favorites", "Review additions", "Watched Movies"}
+	if len(p.filtered) != len(want) || p.cursor != 0 {
+		t.Fatalf("cursor %d, results %+v", p.cursor, p.filtered)
+	}
+	for i, title := range want {
+		if p.filtered[i].Title != title {
+			t.Errorf("result %d: got %q, want %q", i, p.filtered[i].Title, title)
+		}
+	}
+	p.HandleKey(tea.KeyMsg{Type: tea.KeyCtrlW})
+	if p.filtered[0].Title != "Watched Movies" || p.cursor != 0 {
+		t.Fatal("clearing search must restore the unfiltered category order")
+	}
+}
+
 func TestPaletteAcceptsFullCommandName(t *testing.T) {
 	var p Palette
 	p.Open([]Command{{Title: "Anime", Intent: "source:anime"}, {Title: "Connect Trakt", Intent: "trakt:login"}})

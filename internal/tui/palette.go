@@ -166,26 +166,58 @@ func (p *Palette) move(delta int, wrap bool) {
 	}
 }
 
-// refilter recomputes the visible commands via fuzzyMatch over Category+Title+
-// Keywords. Empty input restores the full grouped list (cursor to top).
+// Prefer the visible command name over incidental hits in categories and keywords.
+// The active-choice bullet is decoration, not part of the name being searched.
+type commandMatch int
+
+const (
+	exactTitle commandMatch = iota
+	titlePrefix
+	titleSubstring
+	literalContext
+	fuzzyTitle
+	fuzzyContext
+	noCommandMatch
+)
+
+func rankCommand(c Command, needle string) commandMatch {
+	title := strings.ToLower(strings.TrimPrefix(c.Title, "● "))
+	switch {
+	case title == needle:
+		return exactTitle
+	case strings.HasPrefix(title, needle):
+		return titlePrefix
+	case strings.Contains(title, needle):
+		return titleSubstring
+	}
+	context := strings.ToLower(c.Category) + " " + title + " " + strings.ToLower(c.Keywords)
+	switch {
+	case strings.Contains(context, needle):
+		return literalContext
+	case fuzzyMatch(title, needle):
+		return fuzzyTitle
+	case fuzzyMatch(context, needle):
+		return fuzzyContext
+	default:
+		return noCommandMatch
+	}
+}
+
 func (p *Palette) refilter() {
 	needle := strings.ToLower(strings.TrimSpace(string(p.input)))
+	p.cursor = 0 // after each edit, Enter should run the best match for the new query
 	if needle == "" {
 		p.filtered = p.all
-		p.cursor = 0
 		return
 	}
-	out := make([]Command, 0, len(p.all))
+	// Iterate in normal palette order so ties are stable without re-sorting p.all.
+	var byRank [noCommandMatch][]Command
 	for _, c := range p.all {
-		hay := strings.ToLower(c.Category + " " + c.Title + " " + c.Keywords)
-		if fuzzyMatch(hay, needle) {
-			out = append(out, c)
+		if rank := rankCommand(c, needle); rank != noCommandMatch {
+			byRank[rank] = append(byRank[rank], c)
 		}
 	}
-	p.filtered = out
-	if p.cursor >= len(p.filtered) {
-		p.cursor = max(0, len(p.filtered)-1)
-	}
+	p.filtered = slices.Concat(byRank[:]...)
 }
 
 // View renders the palette's inner content — the input line plus the visible

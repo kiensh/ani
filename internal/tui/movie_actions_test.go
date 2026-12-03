@@ -9,6 +9,22 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 )
 
+func TestAddIsFirstMoviePaletteResult(t *testing.T) {
+	m := trackingPicker(&trackerStub{}, trakt.Title{Name: "The Gift", Kind: "movie", Year: 2015, ID: 42})
+	m.view = movieResults
+	m.Update(movieKey(":"))
+	for _, r := range "add" {
+		m.Update(movieKey(string(r)))
+	}
+	if !strings.Contains(m.View(), CursorGlyph+"Add to My Watchlist") {
+		t.Fatalf("expected add to be highlighted:\n%s", m.View())
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.track == nil || !m.track.watchlist || m.track.title.ID != 42 {
+		t.Fatal("Enter should open the watchlist confirmation for the selected movie")
+	}
+}
+
 func TestMovieSearchActionsAndAccountShelfReadback(t *testing.T) {
 	// Even the name, kind and year together are not an identity.
 	first := trakt.Title{Name: "The Gift", Kind: "movie", Year: 2015, ID: 40}
