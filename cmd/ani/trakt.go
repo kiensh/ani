@@ -19,8 +19,8 @@ const traktHelp = `Usage: ani trakt <command>
 
 In the TUI, Tab switches to Movies & TV. Connect Trakt there on first entry or
 press L later; these CLI commands are optional. Use w for your watchlist or m
-to mark a movie/episode manually. With auto_track enabled (default), playing
-at least 90% of the unique timeline in mpv records the selected item on Trakt.
+to mark a movie/episode manually. With auto_track enabled (default), closing
+mpv at 90% or later records the selected item, even after a resume or seek.
 
 Watchpane uses Trakt but is not endorsed or certified by Trakt.`
 

@@ -47,7 +47,7 @@ func TestMoviePlaybackWriteGate(t *testing.T) {
 		{name: "exact episode", title: show, ep: ep, watch: full, wantMeasure: true, wantWrite: true},
 		{name: "just below", title: movie, watch: player.WatchResult{Known: true, Fraction: .8999}, wantMeasure: true},
 		{name: "missing telemetry", title: movie, watch: player.WatchResult{Fraction: 1}, wantMeasure: true},
-		{name: "player error overrides coverage", title: movie, watch: full, failed: true, wantMeasure: true},
+		{name: "player error overrides exit position", title: movie, watch: full, failed: true, wantMeasure: true},
 		{name: "disabled", title: movie, watch: full, readOnly: true},
 		{name: "dry run", title: movie, watch: full, dry: true},
 		{name: "signed out", title: movie, watch: full, signedOut: true},
@@ -123,7 +123,8 @@ func TestLocalMpvToAccount(t *testing.T) {
 if not key or key == '' then return end
 local sent = false
 mp.add_periodic_timer(0.05, function()
-    if not sent and mp.get_property_bool('eof-reached') then
+    local paused = mp.get_property_bool('pause') and not mp.get_property_bool('seeking') and mp.get_property_number('time-pos')
+    if not sent and (mp.get_property_bool('eof-reached') or paused) then
         sent = true
         mp.commandv('keypress', key)
         mp.add_timeout(1, function() mp.commandv('quit', 9) end) -- unhandled key
@@ -137,11 +138,14 @@ mp.add_timeout(15, function() mp.commandv('quit', 10) end) -- EOF never reached
 	for _, tc := range []struct {
 		name, config, key string
 		wantWrites        int
+		seedResume        bool
 	}{
-		{"only credits", "start=90%\n", "", 0}, {"full playback", "", "", 1},
-		{"native window close", "keep-open=yes\n", "CLOSE_WIN", 1},
-		{"raw Cmd-W", "keep-open=yes\nmacos-menu-shortcuts=no\n", "Meta+w", 1},
-		{"raw Cmd-W after skipping", "keep-open=yes\nmacos-menu-shortcuts=no\nstart=90%\n", "Meta+w", 0},
+		{"only credits", "start=90%\n", "", 1, false}, {"full playback", "", "", 1, false},
+		{"native window close", "keep-open=yes\n", "CLOSE_WIN", 1, false},
+		{"raw Cmd-W", "keep-open=yes\nmacos-menu-shortcuts=no\n", "Meta+w", 1, false},
+		{"raw Cmd-W at credits while paused", "pause=yes\nmacos-menu-shortcuts=no\nstart=95%\n", "Meta+w", 1, false},
+		{"close below threshold while paused", "pause=yes\nstart=80%\n", "CLOSE_WIN", 0, false},
+		{"reopen saved position and immediately close", "pause=yes\nresume-playback=yes\nwatch-later-dir=~~/watch_later\n", "CLOSE_WIN", 1, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.key == "Meta+w" && runtime.GOOS != "darwin" {
@@ -150,6 +154,14 @@ mp.add_timeout(15, function() mp.commandv('quit', 10) end) -- EOF never reached
 			t.Setenv("ANI_TEST_CLOSE_KEY", tc.key)
 			if err := os.WriteFile(filepath.Join(dir, "mpv.conf"), []byte(cfg+tc.config), 0600); err != nil {
 				t.Fatal(err)
+			}
+			if tc.seedResume {
+				// A separate, untracked mpv process leaves a real watch-later entry in
+				// MPV_HOME. The tracked reopen has no --start and plays zero seconds.
+				cmd := exec.CommandContext(t.Context(), mpv, "--start=95%", "--save-position-on-quit=yes", "--", clip)
+				if out, err := cmd.CombinedOutput(); err != nil {
+					t.Fatalf("seed mpv resume position: %v: %s", err, out)
+				}
 			}
 			a := &playbackAccount{connected: true, outcome: trakt.Completion{HistoryConfirmed: true, Removed: true}}
 			r, err := playAndTrackMovie(t.Context(), &Options{AutoTrack: true}, a, movie, nil, func(measure bool) (player.WatchResult, error) {

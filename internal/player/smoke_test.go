@@ -46,13 +46,13 @@ func TestLocalPlayback(t *testing.T) {
 		lo, hi   float64
 		complete bool
 	}{
-		{"entire clip", .90, 1, true}, {"stop early", .14, .33, false}, {"jump to credits", .12, .32, false},
-		{"rewind", .39, .57, false}, {"pause seek and speed", .20, .43, false},
+		{"entire clip", .95, 1, true}, {"stop early", .28, .40, false}, {"jump to credits", .95, 1, true},
+		{"rewind", .10, .26, false}, {"pause seek and speed", .91, 1, true},
 	} {
 		t.Run(tc.mode, func(t *testing.T) {
 			t.Setenv("ANI_TEST_MODE", tc.mode)
 			got, err := RunTrackedPlayURL(clip, "generated clip", "", "", mpv, false)
-			t.Logf("known=%t coverage=%.3f complete=%t", got.Known, got.Fraction, got.Completed())
+			t.Logf("known=%t exit-position=%.3f complete=%t", got.Known, got.Fraction, got.Completed())
 			if err != nil || !got.Known || got.Completed() != tc.complete || got.Fraction < tc.lo || got.Fraction > tc.hi {
 				t.Fatalf("got %+v, %v; want %.2f..%.2f", got, err, tc.lo, tc.hi)
 			}
@@ -109,7 +109,7 @@ exec "$ANI_TEST_REAL_MPV" "$@"
 		t.Setenv("ANI_TEST_TITLE", title)
 		t.Setenv("ANI_TEST_MODE", "torrent")
 		got, err := RunTrackedPlay("magnet:?test", title, custom, false)
-		t.Logf("known=%t coverage=%.3f complete=%t", got.Known, got.Fraction, got.Completed())
+		t.Logf("known=%t exit-position=%.3f complete=%t", got.Known, got.Fraction, got.Completed())
 		if err != nil || !got.Completed() {
 			t.Fatalf("torrent: %+v, %v", got, err)
 		}
@@ -145,9 +145,11 @@ mp.add_periodic_timer(0.02, function()
     elseif mode == 'jump to credits' and stage == 0 and p > 0.8 then
         stage = 1; mp.commandv('seek', 4.25, 'absolute+exact')
     elseif mode == 'rewind' then
-        if stage == 0 and p > 2.1 then
-            stage = 1; mp.commandv('seek', 0.35, 'absolute+exact')
-        elseif stage == 1 and p > 2.7 then mp.commandv('quit') end
+        if stage == 0 and p > 0.2 then
+            stage = 1; mp.commandv('seek', 4.65, 'absolute+exact')
+        elseif stage == 1 and p >= 4.6 then
+            stage = 2; mp.commandv('seek', 0.5, 'absolute+exact')
+        elseif stage == 2 and p > 0.55 and p < 1.3 then mp.commandv('quit') end
     elseif mode == 'pause seek and speed' then
         if stage == 0 and p > 0.9 then
             stage = 1; mp.set_property_bool('pause', true)

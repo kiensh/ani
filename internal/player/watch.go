@@ -7,14 +7,13 @@ import (
 	"math"
 	"os"
 	"path/filepath"
-	"sort"
 )
 
-// WatchResult measures only this playback of one item, not a resume position.
-// Unknown is deliberately distinct from watching the whole item (or none of it).
+// WatchResult is the final playhead position of one successfully loaded item.
+// Unknown is distinct from closing at the beginning (a known zero).
 type WatchResult struct {
 	Known    bool
-	Fraction float64 // union of observed played intervals / duration, in [0, 1]
+	Fraction float64 // exit position / duration, in [0, 1]
 }
 
 func (r WatchResult) Completed() bool { return r.Known && r.Fraction >= 0.90 }
@@ -65,7 +64,7 @@ func (s *watchSession) result() (WatchResult, error) {
 		Valid    bool
 		Failed   bool
 		Duration float64
-		Spans    [][]float64
+		Position *float64 // a missing position is not the same as closing at zero
 	}
 	if json.Unmarshal(data, &report) != nil {
 		return WatchResult{}, nil
@@ -73,23 +72,12 @@ func (s *watchSession) result() (WatchResult, error) {
 	if report.Failed {
 		return WatchResult{}, errors.New("mpv reported a playback error")
 	}
-	if !report.Valid || report.Duration <= 0 || len(report.Spans) == 0 {
+	if !report.Valid || report.Duration <= 0 || report.Position == nil {
 		return WatchResult{}, nil
 	}
-	// Linear playback is one span. Sort only after playback and union overlaps
-	// so rewinding and rewatching the same material never earns extra credit.
-	for _, p := range report.Spans {
-		if len(p) != 2 || p[0] < 0 || p[1] <= p[0] || p[1] > report.Duration {
-			return WatchResult{}, nil
-		}
+	pos := *report.Position
+	if pos < 0 || pos > report.Duration+0.05 { // allow final-frame timestamp rounding
+		return WatchResult{}, nil
 	}
-	sort.Slice(report.Spans, func(i, j int) bool { return report.Spans[i][0] < report.Spans[j][0] })
-	var end, total float64
-	for _, p := range report.Spans {
-		if p[1] > end {
-			total += p[1] - max(end, p[0])
-			end = p[1]
-		}
-	}
-	return WatchResult{true, math.Min(total/report.Duration, 1)}, nil
+	return WatchResult{Known: true, Fraction: math.Min(pos/report.Duration, 1)}, nil
 }

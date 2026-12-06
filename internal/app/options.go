@@ -5,7 +5,7 @@ package app
 type Options struct {
 	Debug     bool
 	DryRun    bool
-	AutoTrack bool // use measured mpv coverage for MAL/Trakt writes
+	AutoTrack bool // use mpv's exit position for MAL/Trakt writes
 	Movies    bool // open the separate movie/TV catalog, leaving the anime source unchanged
 
 	Player  string // streaming player (mpv default)

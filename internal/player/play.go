@@ -17,7 +17,7 @@ func isMPV(player string) bool {
 }
 
 // RunTrackedPlayURL plays a stream directly, preserving the provider's referrer
-// and external subtitles. Custom players still run, but report unknown coverage.
+// and external subtitles. Custom players still run, but report an unknown exit position.
 func RunTrackedPlayURL(streamURL, title, referer, subURL, player string, dryRun bool) (WatchResult, error) {
 	return playURL(streamURL, title, referer, subURL, player, dryRun, true)
 }

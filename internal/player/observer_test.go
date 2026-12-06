@@ -8,32 +8,30 @@ import (
 	"time"
 )
 
-// Replay precisely timed transitions through the bundled observer using mpv's
-// own Lua runtime. Particularly useful for stalls and missed samples, which
-// cannot be produced reliably by seeking a file on a fast local filesystem.
-func TestObserverDiscontinuities(t *testing.T) {
+// Exercise unload and end-file separately: the position disappears before
+// end-file, while only end-file can tell us that the close was clean.
+func TestObserverExitPosition(t *testing.T) {
 	mpv, err := exec.LookPath("mpv")
 	if err != nil {
 		t.Skip("mpv not installed")
 	}
 	for _, tc := range []struct {
 		name, events string
+		known        bool
 		fraction     float64
 		failed       bool
 	}{
-		{"wall gap", `tick(.1, 0); tick(.2, .1); tick(10, 9.7); tick(10.1, 9.8)`, .02, false},
-		{"missing sample", `tick(.1, 0); tick(.2, .1); tick(.3, nil); tick(.4, .4); tick(.5, .5)`, .02, false},
-		{"buffering", `tick(.1, 0); tick(.2, .1); props['core-idle']=true; tick(.3, .2); props['core-idle']=false; tick(.4, .3); tick(.5, .4)`, .02, false},
-		{"stall", `tick(.1,0); tick(.2,.1); tick(.3,.1); tick(.4,.2); tick(.5,.3)`, .02, false},
-		{"seek event", `tick(.1,0); tick(.2,.1); event.seek(); tick(.3,.2); tick(.4,.3)`, .02, false},
-		{"coalesced seek", `tick(.1, 0); tick(.2, .1); tick(.3, 9.8); tick(.4, 9.9)`, .02, false},
-		{"speed change", `tick(.1, 0); tick(.2, .1); props.speed=2; tick(.3, .3); tick(.4, .5)`, .03, false},
-		{"zero duration", `props.duration=0; tick(.1,0); tick(.2,.1)`, 0, false},
-		{"unknown duration", `props.duration=nil; tick(.1,0); tick(.2,.1)`, 0, false},
-		{"changing duration", `tick(.1,0); tick(.2,.1); props.duration=20; tick(.3,.2)`, 0, false},
-		{"wrong end reason", `tick(.1,0); tick(.2,.1); reason='unknown'`, 0, false},
-		{"error at eof", `for i=0,95 do tick(i/10,i/10) end; file_error='failed'`, 0, true},
-		{"next actual item", `tick(.1,0); tick(.2,.1); event['end-file']({reason='eof'}); event['file-loaded'](); tick(.3,0); tick(.4,.1)`, 0, false},
+		{"resume paused and immediately quit", `loaded(); props['time-pos']=9.6; close('quit')`, true, .96, false},
+		{"close after rewind", `loaded(); props['time-pos']=9.8; props['time-pos']=2; close('stop')`, true, .2, false},
+		{"range EOF is not necessarily 100%", `loaded(); props['time-pos']=3; close('eof')`, true, .3, false},
+		{"zero", `loaded(); props['time-pos']=0; close('quit')`, true, 0, false},
+		{"missing final position", `loaded(); props['time-pos']=nil; close('quit')`, false, 0, false},
+		{"unknown duration", `loaded(); props.duration=nil; close('quit')`, false, 0, false},
+		{"unloaded without clean end", `loaded(); hooks.on_unload()`, false, 0, false},
+		{"error after threshold", `loaded(); props['time-pos']=9.9; close('error')`, false, 0, true},
+		{"no file loaded", `close('quit')`, false, 0, false},
+		{"single wrapper redirect", `events['end-file']({reason='redirect',playlist_insert_num_entries=1}); loaded(); close('quit')`, true, .95, false},
+		{"multiple actual items", `loaded(); close('eof'); loaded(); close('quit')`, false, 0, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, err := newWatchSession(true)
@@ -44,23 +42,22 @@ func TestObserverDiscontinuities(t *testing.T) {
 			fixture := s.path("fixture.lua")
 			write(t, fixture, `local real=require 'mp'
 local utils=require 'mp.utils'
-local props={duration=10, speed=1, ['core-idle']=false, pause=false, seeking=false, ['playlist-count']=1}
-local event, sample, wall={},nil,0
-local fake={
-    register_event=function(name, cb) event[name]=cb end, observe_property=function() end,
-    add_periodic_timer=function(_, cb) sample=cb end, get_time=function() return wall end,
-    get_property_number=function(name) return props[name] end, get_property_native=function(name) return props[name] end
+local props, events, hooks = {['playlist-count']=1},{},{}
+package.loaded['mp']={
+    observe_property=function() end, register_event=function(k,f) events[k]=f end,
+    add_hook=function(k,_,f) hooks[k]=f end,
+    get_property_number=function(k) return props[k] end, get_property_native=function(k) return props[k] end
 }
-package.loaded['mp']=fake
 dofile(utils.join_path(os.getenv('ANI_WATCH_DIR'), 'watch.lua'))
-local function tick(t,p) wall=t; props['time-pos']=p; sample() end
-local reason,file_error='eof',nil
-event['file-loaded']()
+local function loaded() props.duration=10; props['time-pos']=9.5; events['file-loaded']() end
+local function close(reason)
+    hooks.on_unload(); props.duration=nil; props['time-pos']=nil
+    events['end-file']({reason=reason})
+end
 `+tc.events+`
-event['end-file']({reason=reason, file_error=file_error}); event.shutdown()
-real.commandv('quit')
+events.shutdown(); real.commandv('quit')
 `, 0600)
-			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
 			cmd := exec.CommandContext(ctx, mpv, "--no-config", "--idle=yes", "--vo=null", "--ao=null", "--script="+fixture)
 			cmd.Env = append(cmd.Environ(), "ANI_WATCH_DIR="+s.dir)
@@ -68,8 +65,8 @@ real.commandv('quit')
 				t.Fatalf("fixture: %v: %s", err, out)
 			}
 			got, err := s.result()
-			if got.Known != (tc.fraction > 0) || math.Abs(got.Fraction-tc.fraction) > 1e-8 || (err != nil) != tc.failed {
-				t.Fatalf("got %+v, %v; want coverage %v, failed=%t", got, err, tc.fraction, tc.failed)
+			if got.Known != tc.known || math.Abs(got.Fraction-tc.fraction) > 1e-8 || (err != nil) != tc.failed {
+				t.Fatalf("got %+v, %v; want known=%t, position=%v, failed=%t", got, err, tc.known, tc.fraction, tc.failed)
 			}
 		})
 	}

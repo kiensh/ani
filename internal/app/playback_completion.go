@@ -17,9 +17,9 @@ type completionAccount interface {
 
 func incompleteNotice(w player.WatchResult) string {
 	if !w.Known {
-		return "Watch time unavailable; not marked watched."
+		return "Exit position unavailable; not marked watched."
 	}
-	return fmt.Sprintf("Played %d%% of the timeline (90%% required); not marked watched.", int(w.Fraction*100))
+	return fmt.Sprintf("Closed at %d%% (90%% required); not marked watched.", int(w.Fraction*100))
 }
 
 // Keep the account untouched on every unmeasured or failed exit. Take the

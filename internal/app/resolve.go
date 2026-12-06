@@ -30,7 +30,7 @@ type malCompletionOps struct {
 	confirm func(string) bool
 }
 
-// Called only after verified coverage. Re-read account progress after the
+// Called only after a qualifying mpv exit position. Re-read account progress after the
 // player exits, not before a feature-length film. Never regress the count or
 // automatically claim that unwatched intervening episodes were seen.
 func finishAnime(item *mal.Item, pick *playable.Release, debug bool, ops malCompletionOps) (string, error) {

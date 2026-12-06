@@ -34,16 +34,18 @@ func TestWatchResult(t *testing.T) {
 	}{
 		{"missing", "", false, 0, false, false},
 		{"truncated", `{"valid":true,`, false, 0, false, false},
-		{"duplicate and rewind", `{"valid":true,"duration":100,"spans":[[40,80],[10,60],[20,30],[40,80],[90,95]]}`, true, .75, false, false},
-		{"boundary", `{"valid":true,"duration":100,"spans":[[10,95],[5,10]]}`, true, .9, true, false},
-		{"just below", `{"valid":true,"duration":100,"spans":[[0,89.99]]}`, true, .8999, false, false},
-		{"early stop", `{"valid":true,"duration":100,"spans":[[0,30]]}`, true, .3, false, false},
-		{"no duration", `{"valid":true,"spans":[[0,100]]}`, false, 0, false, false},
-		{"empty media", `{"valid":true,"duration":100,"spans":[]}`, false, 0, false, false},
-		{"past duration", `{"valid":true,"duration":2,"spans":[[0,100]]}`, false, 0, false, false},
-		{"non-finite", `{"valid":true,"duration":1e999,"spans":[[0,100]]}`, false, 0, false, false},
-		{"ambiguous playlist", `{"valid":false,"duration":100,"spans":[[0,100]]}`, false, 0, false, false},
-		{"error after threshold", `{"valid":true,"failed":true,"duration":100,"spans":[[0,99]]}`, false, 0, false, true},
+		{"beginning", `{"valid":true,"duration":100,"position":0}`, true, 0, false, false},
+		{"threshold", `{"valid":true,"duration":100,"position":90}`, true, .9, true, false},
+		{"just below", `{"valid":true,"duration":100,"position":89.99}`, true, .8999, false, false},
+		{"resumed at end", `{"valid":true,"duration":100,"position":100}`, true, 1, true, false},
+		{"missing duration", `{"valid":true,"position":95}`, false, 0, false, false},
+		{"zero duration", `{"valid":true,"duration":0,"position":0}`, false, 0, false, false},
+		{"missing position", `{"valid":true,"duration":100}`, false, 0, false, false},
+		{"negative position", `{"valid":true,"duration":100,"position":-1}`, false, 0, false, false},
+		{"past duration", `{"valid":true,"duration":2,"position":100}`, false, 0, false, false},
+		{"non-finite", `{"valid":true,"duration":1e999,"position":95}`, false, 0, false, false},
+		{"ambiguous playlist", `{"valid":false,"duration":100,"position":95}`, false, 0, false, false},
+		{"error after threshold", `{"valid":true,"failed":true,"duration":100,"position":99}`, false, 0, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := &watchSession{t.TempDir()}
