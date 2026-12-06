@@ -5,6 +5,13 @@ local utils = require 'mp.utils'
 local dir = os.getenv('ANI_WATCH_DIR')
 if not dir then return end
 
+-- Cocoa normally translates Cmd-W into CLOSE_WIN. When mpv gets the raw key
+-- instead, use the same close action (including any user-defined binding).
+-- This non-forced fallback never counts playback or writes history by itself.
+if mp.get_property_native('platform') == 'darwin' then
+    mp.add_key_binding('Meta+w', 'close-window', function() mp.commandv('keypress', 'CLOSE_WIN') end)
+end
+
 local loaded, active, ended, invalid, failed = false, false, false, false, false
 local duration, last, spans = nil, nil, {}
 local function reset() last = nil end

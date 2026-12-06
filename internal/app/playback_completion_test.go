@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -111,11 +112,42 @@ func TestLocalMpvToAccount(t *testing.T) {
 	t.Setenv("MPV_HOME", dir)
 	const cfg = "vo=null\nao=null\nterminal=no\nytdl=no\nresume-playback=no\nsave-position-on-quit=no\n"
 	movie := trakt.Title{Kind: "movie", ID: 12, Name: "Fixture"}
+	// Cocoa normally translates Cmd-W in the video window to CLOSE_WIN. Also
+	// exercise the raw Meta+w key when the native menu doesn't consume it.
+	// Inject the key in this mpv only, never into the user's foreground window.
+	scripts := filepath.Join(dir, "scripts")
+	if err := os.Mkdir(scripts, 0700); err != nil {
+		t.Fatal(err)
+	}
+	const closeDriver = `local key = os.getenv('ANI_TEST_CLOSE_KEY')
+if not key or key == '' then return end
+local sent = false
+mp.add_periodic_timer(0.05, function()
+    if not sent and mp.get_property_bool('eof-reached') then
+        sent = true
+        mp.commandv('keypress', key)
+        mp.add_timeout(1, function() mp.commandv('quit', 9) end) -- unhandled key
+    end
+end)
+mp.add_timeout(15, function() mp.commandv('quit', 10) end) -- EOF never reached
+`
+	if err := os.WriteFile(filepath.Join(scripts, "close-driver.lua"), []byte(closeDriver), 0600); err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct {
-		name, config string
-		wantWrites   int
-	}{{"only credits", "start=90%\n", 0}, {"full playback", "", 1}} {
+		name, config, key string
+		wantWrites        int
+	}{
+		{"only credits", "start=90%\n", "", 0}, {"full playback", "", "", 1},
+		{"native window close", "keep-open=yes\n", "CLOSE_WIN", 1},
+		{"raw Cmd-W", "keep-open=yes\nmacos-menu-shortcuts=no\n", "Meta+w", 1},
+		{"raw Cmd-W after skipping", "keep-open=yes\nmacos-menu-shortcuts=no\nstart=90%\n", "Meta+w", 0},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if tc.key == "Meta+w" && runtime.GOOS != "darwin" {
+				t.Skip("macOS Command-W fallback")
+			}
+			t.Setenv("ANI_TEST_CLOSE_KEY", tc.key)
 			if err := os.WriteFile(filepath.Join(dir, "mpv.conf"), []byte(cfg+tc.config), 0600); err != nil {
 				t.Fatal(err)
 			}
