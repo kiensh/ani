@@ -9,11 +9,11 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 )
 
-// Browsing, opening the action menu and playing a title never write to Trakt.
+// MovieTracker handles the picker's explicit, confirmed actions. Navigation and
+// launching playback never call these methods; post-playback policy lives in app.
 type MovieTracker interface {
 	AddWatchlist(context.Context, trakt.Title) error
-	MarkWatched(context.Context, trakt.Title, int, int) error
-	MarkEpisodeWatched(context.Context, trakt.Episode) error
+	CompletePlayback(context.Context, trakt.Title, *trakt.Episode) (trakt.Completion, error)
 }
 
 // Capture the exact row when the action is chosen. The confirmation is not a
@@ -60,8 +60,9 @@ func (m *moviePicker) movieSelectionLabel() string {
 }
 
 type traktWriteMsg struct {
-	id  int
-	err error
+	id     int
+	result MoviePlaybackResult
+	err    error
 }
 
 func (m *moviePicker) actionTitle() (trakt.Title, bool) {
@@ -168,17 +169,20 @@ func (m *moviePicker) trackKey(key string) tea.Cmd {
 	case "enter":
 		f.saving = true
 		ctx, id := m.beginRequest()
+		a := m.account
 		return func() tea.Msg {
-			var err error
-			switch {
-			case f.watchlist:
-				err = m.account.AddWatchlist(ctx, f.title)
-			case f.episode != nil:
-				err = m.account.MarkEpisodeWatched(ctx, *f.episode)
-			default:
-				err = m.account.MarkWatched(ctx, f.title, 0, 0)
+			msg := traktWriteMsg{id: id}
+			if f.watchlist {
+				msg.err = a.AddWatchlist(ctx, f.title)
+				if msg.err == nil {
+					msg.result.Notice = f.title.Name + " is on your Trakt watchlist."
+				}
+			} else {
+				completion, err := a.CompletePlayback(ctx, f.title, f.episode)
+				msg.result = TraktPlaybackResult(f.title, f.episode, completion)
+				msg.err = err
 			}
-			return traktWriteMsg{id, err}
+			return msg
 		}
 	}
 	return nil
@@ -191,26 +195,19 @@ func (m *moviePicker) savedTrack(msg traktWriteMsg) tea.Cmd {
 	}
 	m.stopLoad()
 	m.track = nil
-	if msg.err != nil {
-		// A timeout need not mean the server declined the write. Keep the
-		// navigation intact, but recheck instead of rendering a cached no.
-		m.resetStatus()
-		m.problem = msg.err.Error()
-		return nil
-	}
-	m.invalidateAccountShelves()
-	m.status.confirmed = f // only the exact movie, series-list entry or episode
-
-	var refresh tea.Cmd
-	if m.stage == movieTitles && m.shelfStale {
-		refresh = m.loadBrowse()
-	}
+	m.resetStatus()
 	if f.watchlist {
-		m.notice = f.title.Name + " is on your Trakt watchlist."
-	} else {
-		m.notice = f.label() + " is marked watched on Trakt."
+		// A timeout adding to the list may have reached Trakt, too.
+		m.invalidateAccountShelves()
 	}
-	return refresh
+	m.applyPlaybackResult(msg.result, msg.err)
+	if (f.watchlist && msg.err == nil) || msg.result.HistoryConfirmed {
+		m.status.confirmed = f // only the exact movie, series-list entry or episode
+	}
+	if m.stage == movieTitles && m.shelfStale {
+		return m.loadBrowse()
+	}
+	return nil
 }
 
 func (m *moviePicker) trackView() string {
@@ -227,5 +224,9 @@ func (m *moviePicker) trackView() string {
 	if f.saving {
 		help = "Saving to Trakt…"
 	}
-	return strings.Join([]string{HeaderStyle.Render(action), TitleStyle.Render(clipANSI(f.label(), max(10, m.width-2))), FaintStyle.Render(fmt.Sprintf("Trakt #%d", id)), HelpStyle.Render(help)}, "\n")
+	lines := []string{HeaderStyle.Render(action), TitleStyle.Render(clipANSI(f.label(), max(10, m.width-2))), FaintStyle.Render(fmt.Sprintf("Trakt #%d", id))}
+	if !f.watchlist {
+		lines = append(lines, "Completed titles may leave your watchlist.")
+	}
+	return strings.Join(append(lines, HelpStyle.Render(help)), "\n")
 }

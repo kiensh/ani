@@ -140,7 +140,7 @@ func TestMovieBrowseCycleFailureRecoveryAndCanceledRequest(t *testing.T) {
 	m.width, m.height = 90, 24
 	finishMovieLoad(t, m, m.Init())
 	if m.view != movieWatchlist || f.recentCalls != 0 || !strings.Contains(m.View(), "watchlist unavailable") || !strings.Contains(m.View(), "Watched Movies") {
-		t.Fatal("failed watchlist should offer the other two shelves")
+		t.Fatal("failed watchlist should offer other shelves")
 	}
 	_, recent := m.Update(movieKey("v"))
 	finishMovieLoad(t, m, recent)
@@ -159,6 +159,11 @@ func TestMovieBrowseCycleFailureRecoveryAndCanceledRequest(t *testing.T) {
 	finishMovieLoad(t, m, retry)
 	if m.problem != "" || !strings.Contains(m.View(), "No watched movies") {
 		t.Fatal("empty watched shelf not distinguished from a failed request")
+	}
+	_, progress := m.Update(movieKey("v"))
+	finishMovieLoad(t, m, progress)
+	if m.view != movieInProgress || a.startedCalls != 1 || !strings.Contains(m.View(), "No shows in progress") {
+		t.Fatal("In Progress should follow Watched Movies and show its own empty state")
 	}
 	a.shelfErr = nil
 	_, list := m.Update(movieKey("v"))
@@ -180,18 +185,18 @@ func TestMovieBrowseCycleFailureRecoveryAndCanceledRequest(t *testing.T) {
 }
 
 func TestMovieAccountShelvesNeedAuthorizationAndClearOnLogout(t *testing.T) {
-	for _, view := range []movieView{movieWatchlist, movieWatched} {
+	for _, view := range []movieView{movieWatchlist, movieWatched, movieInProgress} {
 		t.Run(view.label(), func(t *testing.T) {
 			rows := []trakt.Title{{Name: "Private title", Kind: "movie", ID: 1}}
-			a := &movieAccountStub{shelf: rows, films: rows}
+			a := &movieAccountStub{shelf: rows, films: rows, started: rows}
 			f := &movieFixture{}
 			m := newMoviePicker("", f, a, nil, nil)
 			m.width, m.height = 90, 24
 			_, list := m.Update(tea.KeyMsg{Type: tea.KeyEsc})
-			if view == movieWatched {
-				list = chooseMovieCommand(t, m, "view watched movies")
+			if view != movieWatchlist {
+				list = chooseMovieCommand(t, m, "view "+strings.ToLower(view.label()))
 			}
-			if m.view != view || list != nil || a.shelfCalls+a.filmsCalls+f.recentCalls != 0 || !strings.Contains(m.View(), "Connect Trakt with L") {
+			if m.view != view || list != nil || a.shelfCalls+a.filmsCalls+a.startedCalls+f.recentCalls != 0 || !strings.Contains(m.View(), "Connect Trakt with L") {
 				t.Fatal("signed-out account shelf should be visible without contacting Trakt")
 			}
 			a.login = func(context.Context, func(string, string)) error { a.connected = true; return nil }
@@ -200,17 +205,17 @@ func TestMovieAccountShelvesNeedAuthorizationAndClearOnLogout(t *testing.T) {
 			_, list = m.Update(nextMovieEvent(t, events))
 			m.Update(nextMovieEvent(t, events))
 			finishMovieLoad(t, m, list)
-			if a.shelfCalls+a.filmsCalls != 1 || !strings.Contains(m.View(), "Private title") || m.view != view {
+			if a.shelfCalls+a.filmsCalls+a.startedCalls != 1 || !strings.Contains(m.View(), "Private title") || m.view != view {
 				t.Fatal("connecting from an account shelf didn't load its rows")
 			}
 			chooseMovieCommand(t, m, "disconnect")
 			_, logout := m.Update(movieKey("y"))
 			finishMovieLoad(t, m, logout)
-			if m.connected || len(m.titles) != 0 || strings.Contains(m.View(), "Private title") || a.shelfCalls+a.filmsCalls != 1 {
+			if m.connected || len(m.titles) != 0 || strings.Contains(m.View(), "Private title") || a.shelfCalls+a.filmsCalls+a.startedCalls != 1 {
 				t.Fatal("disconnect leaked cached rows or requested account data")
 			}
 			finishMovieLoad(t, m, chooseMovieCommand(t, m, "view recent releases"))
-			if m.view != movieRecent || a.shelfCalls+a.filmsCalls != 1 {
+			if m.view != movieRecent || a.shelfCalls+a.filmsCalls+a.startedCalls != 1 {
 				t.Fatal("signed-out shelves had no way to open Trakt Recent Releases")
 			}
 			_, back := m.Update(tea.KeyMsg{Type: tea.KeyEsc})
@@ -221,6 +226,128 @@ func TestMovieAccountShelvesNeedAuthorizationAndClearOnLogout(t *testing.T) {
 				t.Fatal("Esc at home should exit")
 			}
 		})
+	}
+}
+
+func TestInProgressEpisodeResumeDoesNotGuessOrMutate(t *testing.T) {
+	show := trakt.Title{ID: 42, Name: "Started show", Kind: "series"}
+	first := trakt.Episode{ID: 101, Season: 1, Number: 1}
+	second := trakt.Episode{ID: 102, Season: 1, Number: 2}
+	next := trakt.Episode{ID: 201, Season: 2, Number: 1}
+	a := &movieAccountStub{trackerStub: &trackerStub{}, connected: true, started: []trakt.Title{show}}
+	f := &movieFixture{eps: []trakt.Episode{first, second, next}}
+	m := newMoviePicker("", f, a, nil, nil)
+	finishMovieLoad(t, m, m.Init()) // Trakt already dropped this show from the watchlist.
+	finishMovieLoad(t, m, chooseMovieCommand(t, m, "in progress"))
+	_, load := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	finishMovieLoad(t, m, load)
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.stage != movieEpisodes || m.view != movieInProgress || f.seriesID != 42 || m.episodes()[0] != first || a.startedCalls != 1 {
+		t.Fatal("In Progress wasn't a browsable independent source of started series")
+	}
+	for _, result := range []MoviePlaybackResult{
+		{Next: &next}, // not a confirmed completion
+		{HistoryConfirmed: true, Next: &trakt.Episode{ID: 999, Season: 2, Number: 1}},
+		{HistoryConfirmed: true, Next: &trakt.Episode{ID: 201, Season: 1, Number: 1}},
+		{HistoryConfirmed: true, Next: &trakt.Episode{Season: 2, Number: 1}},
+		{HistoryConfirmed: true, Next: &trakt.Episode{ID: 401, Season: 4, Number: 7}},
+	} {
+		m.afterPlayback(result, nil)
+		if m.stage != movieEpisodes || m.episodes()[m.cursor[movieEpisodes]] != first || len(m.bySeason) != 2 || len(m.bySeason[2]) != 1 || m.bySeason[2][0] != next {
+			t.Fatal("advanced on insufficient evidence or modified the episode catalog")
+		}
+	}
+	for _, target := range []trakt.Episode{second, next} {
+		m.afterPlayback(MoviePlaybackResult{HistoryConfirmed: true, Next: &target}, nil)
+		if m.stage != movieEpisodes || m.episodes()[m.cursor[movieEpisodes]] != target || m.play || m.Init() != nil {
+			t.Fatal("confirmed next episode wasn't highlighted in its own season without playing it")
+		}
+	}
+	if a.watchlist+a.watched+len(a.episodes) != 0 || f.searchCalls != 0 || a.startedCalls != 1 {
+		t.Fatal("browsing or applying results triggered mutations/lookups or replaced the open show")
+	}
+	a.started = nil
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	_, back := m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	finishMovieLoad(t, m, back)
+	if m.view != movieInProgress || m.stage != movieTitles || len(m.titles) != 0 || a.startedCalls != 2 {
+		t.Fatal("backing out of episodes did not reload the stale In Progress shelf")
+	}
+}
+
+func TestInProgressOpensVerifiedNextOnly(t *testing.T) {
+	show := trakt.Title{Kind: "series", ID: 71, Name: "Show"}
+	next := trakt.Episode{Season: 2, Number: 2, ID: 702}
+	first := trakt.Episode{Season: 1, Number: 1, ID: 600}
+	for _, tc := range []struct {
+		name          string
+		next          *trakt.Episode
+		cached, opens bool
+	}{
+		{"fresh next", &next, false, true}, {"cached next", &next, true, true},
+		{"absent recommendation", nil, false, false},
+		{"wrong ID", &trakt.Episode{Season: 2, Number: 2, ID: 999}, false, false},
+		{"special", &trakt.Episode{Season: 0, Number: 1, ID: 41}, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := &statusAccount{movieAccountStub: movieAccountStub{trackerStub: &trackerStub{}, connected: true, started: []trakt.Title{show}}, progress: trakt.ShowProgress{Next: tc.next}}
+			f := &movieFixture{eps: []trakt.Episode{{Season: 0, Number: 1, ID: 41}, first, next}}
+			m := newMoviePicker("", f, a, nil, nil)
+			finishMovieLoad(t, m, m.showView(movieInProgress))
+			if tc.cached {
+				m.status.rememberHistory(previewKey(show), movieHistoryStatus{progress: a.progress})
+			}
+			_, load := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+			finishMovieLoad(t, m, load)
+			if tc.opens {
+				if m.stage != movieEpisodes || m.episodes()[m.cursor[movieEpisodes]] != next || m.play {
+					t.Fatal("opening In Progress didn't focus the exact next regular episode without autoplay")
+				}
+			} else if m.stage != movieSeasons || m.cursor[movieSeasons] != 0 {
+				t.Fatal("unverified recommendation changed the normal season picker")
+			}
+			if tc.cached && len(a.seriesReads) != 0 || !tc.cached && (len(a.seriesReads) != 1 || a.seriesReads[0] != show.ID) || a.watchlist+a.watched+len(a.episodes) != 0 {
+				t.Fatal("opening the shelf made an unnecessary or incorrectly targeted account request")
+			}
+		})
+	}
+}
+
+func TestInProgressForgetsPrivateRowsOnPlaybackSignOut(t *testing.T) {
+	show := trakt.Title{Kind: "series", ID: 1, Name: "Private series"}
+	ep := trakt.Episode{Season: 1, Number: 1, ID: 22}
+	a := &movieAccountStub{connected: true, started: []trakt.Title{show}}
+	m := newMoviePicker("", &movieFixture{eps: []trakt.Episode{ep}}, a, nil, nil)
+	finishMovieLoad(t, m, m.showView(movieInProgress))
+	_, load := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	finishMovieLoad(t, m, load)
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	a.connected = false // the program released the terminal during playback
+	m.afterPlayback(MoviePlaybackResult{HistoryConfirmed: true, Next: &ep}, nil)
+	if m.connected || m.view != movieInProgress || m.stage != movieTitles || m.titles != nil || m.bySeason != nil || m.Init() != nil || strings.Contains(m.View(), show.Name) {
+		t.Fatal("restored an old account's title or episode while signed out")
+	}
+}
+
+func TestUncertainPlaybackInvalidatesSearchReturnShelf(t *testing.T) {
+	show := trakt.Title{Name: "Private series", Kind: "series", ID: 1}
+	film := trakt.Title{Name: "Search result", Kind: "movie", ID: 2}
+	a := &movieAccountStub{connected: true, started: []trakt.Title{show}}
+	m := newMoviePicker("", &movieFixture{titles: []trakt.Title{film}}, a, nil, nil)
+	finishMovieLoad(t, m, chooseMovieCommand(t, m, "in progress"))
+	m.Update(movieKey("/"))
+	m.Update(movieKey("Search"))
+	_, search := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	finishMovieLoad(t, m, search)
+	m.afterPlayback(MoviePlaybackResult{WriteUncertain: true}, errors.New("history not confirmed"))
+	if m.home.titles != nil || m.Init() != nil || m.view != movieResults || m.titles[m.cursor[movieTitles]] != film || a.startedCalls != 1 {
+		t.Fatal("uncertain write didn't invalidate only the saved private return address")
+	}
+	a.startedErr = errors.New("progress unavailable")
+	_, back := m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	finishMovieLoad(t, m, back)
+	if m.view != movieInProgress || strings.Contains(m.View(), show.Name) || !strings.Contains(m.View(), "progress unavailable") || a.startedCalls != 2 {
+		t.Fatal("restored private rows from before the write after a failed reload")
 	}
 }
 

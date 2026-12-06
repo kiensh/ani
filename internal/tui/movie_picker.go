@@ -30,6 +30,7 @@ type movieLoaded struct {
 	id       int
 	titles   []trakt.Title
 	episodes []trakt.Episode
+	resume   *movieHistoryStatus // In Progress only; navigation and preview share one read
 	err      error
 }
 
@@ -98,9 +99,18 @@ func newMoviePicker(query string, catalog MovieCatalog, account MovieAccount, op
 	return m
 }
 
+// MoviePlaybackResult reports what the playback policy actually did. A player
+// exit alone proves nothing about history. An uncertain write requires fresh
+// shelf reads but is not a reason to advance to another episode.
+type MoviePlaybackResult struct {
+	Notice           string
+	HistoryConfirmed bool
+	Next             *trakt.Episode
+	WriteUncertain   bool
+}
+
 // RunMoviePicker releases the terminal before resolving and playing a selection.
-// Reuse the same list and cursor afterwards, even when playback fails.
-func RunMoviePicker(query string, catalog MovieCatalog, play func(trakt.Title, *trakt.Episode, string) error, account MovieAccount, openURL func(string) error, state *MovieState) (MediaSource, error) {
+func RunMoviePicker(query string, catalog MovieCatalog, play func(trakt.Title, *trakt.Episode, string) (MoviePlaybackResult, error), account MovieAccount, openURL func(string) error, state *MovieState) (MediaSource, error) {
 	m := newMoviePicker(query, catalog, account, openURL, state)
 	defer m.stopLoad()
 	defer m.stopPreview()
@@ -113,19 +123,53 @@ func RunMoviePicker(query string, catalog MovieCatalog, play func(trakt.Title, *
 		if !m.play {
 			return m.source, nil
 		}
-		m.play = false
 		var episode *trakt.Episode
 		if m.stage == movieEpisodes {
-			episode = &m.episodes()[m.cursor[movieEpisodes]]
+			e := m.episodes()[m.cursor[movieEpisodes]]
+			episode = &e
 		}
 		subtitleFile := m.subtitleFile
 		m.subtitleFile = ""
-		err = play(m.titles[m.cursor[movieTitles]], episode, subtitleFile)
-		m.resumeAccount()
-		if err != nil {
-			m.problem = err.Error()
-		} else if m.connected {
-			m.notice = "Finished watching? Press m to mark this selection watched on Trakt."
+		result, err := play(m.titles[m.cursor[movieTitles]], episode, subtitleFile)
+		m.afterPlayback(result, err)
+	}
+}
+
+func (m *moviePicker) afterPlayback(result MoviePlaybackResult, err error) {
+	m.play = false
+	m.resumeAccount()
+	m.applyPlaybackResult(result, err)
+}
+
+func (m *moviePicker) applyPlaybackResult(result MoviePlaybackResult, err error) {
+	if m.connected && (result.HistoryConfirmed || result.WriteUncertain) {
+		m.invalidateAccountShelves()
+		if m.stage == movieEpisodes && result.HistoryConfirmed && result.Next != nil {
+			m.selectNextEpisode(*result.Next)
+		}
+	}
+	m.notice, m.problem = result.Notice, ""
+	if err != nil {
+		m.problem = err.Error() // can coexist with a confirmed history write
+	}
+}
+
+// Only navigate the open show's own catalog. An absent, renumbered, or
+// conflicting episode is not a reason to guess, synthesize a row, or autoplay.
+func (m *moviePicker) selectNextEpisode(next trakt.Episode) {
+	t, ok := m.focusedMovie()
+	if !ok || t.Kind != "series" || t.ID <= 0 || next.ID <= 0 || next.Season < 0 || next.Number < 1 {
+		return
+	}
+	season := slices.Index(m.seasons, next.Season)
+	if season < 0 {
+		return
+	}
+	episodes := m.bySeason[next.Season]
+	for i, e := range episodes {
+		if e.ID == next.ID && e.Season == next.Season && e.Number == next.Number {
+			m.stage, m.cursor[movieSeasons], m.cursor[movieEpisodes] = movieEpisodes, season, i
+			return
 		}
 	}
 }
@@ -158,7 +202,8 @@ func (m *moviePicker) beginRequest() (context.Context, int) {
 	ctx, cancel := context.WithCancel(context.Background())
 	m.cancel = cancel
 	m.request++
-	m.problem, m.notice = "", ""
+	// The initiating action owns the feedback: automatic shelf reloads must
+	// not erase a just-returned playback notice or a partial success/error.
 	return ctx, m.request
 }
 
@@ -172,9 +217,22 @@ func (m *moviePicker) load() tea.Cmd {
 		}
 	}
 	title := m.titles[m.cursor[movieTitles]]
+	a := m.account
+	resume := m.view == movieInProgress && m.connected && a != nil
+	if resume {
+		m.expireStatus() // don't navigate on a preview that expired while idle
+	}
+	status, cached := m.status.history[previewKey(title)]
 	return func() tea.Msg {
 		episodes, err := m.catalog.Episodes(ctx, title)
-		return movieLoaded{id: id, episodes: episodes, err: err}
+		msg := movieLoaded{id: id, episodes: episodes, err: err}
+		if resume && len(episodes) > 0 && err == nil && ctx.Err() == nil {
+			if !cached || status.retryDue() {
+				status = readSeriesStatus(ctx, a, title)
+			}
+			msg.resume = &status
+		}
+		return msg
 	}
 }
 
@@ -213,6 +271,12 @@ func (m *moviePicker) loaded(msg movieLoaded) {
 		slices.SortStableFunc(eps, func(a, b trakt.Episode) int { return a.Number - b.Number })
 	}
 	m.cursor[movieSeasons], m.stage = 0, movieSeasons
+	if msg.resume != nil && m.connected && m.view == movieInProgress {
+		m.status.rememberHistory(previewKey(m.titles[m.cursor[movieTitles]]), *msg.resume)
+		if next := msg.resume.progress.Next; next != nil && next.Season > 0 {
+			m.selectNextEpisode(*next)
+		}
+	}
 }
 
 func (m *moviePicker) episodes() []trakt.Episode {
@@ -398,6 +462,7 @@ func (m *moviePicker) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 func (m *moviePicker) leave(source MediaSource) tea.Cmd {
 	if m.track != nil && m.track.saving {
 		// Cancellation doesn't prove the server didn't receive the write.
+		m.resetStatus()
 		m.invalidateAccountShelves()
 	}
 	m.stopLoad()
@@ -411,6 +476,7 @@ func (m *moviePicker) movieCommands() []Command {
 		Command{Category: "View", Title: choiceLabel(movieWatchlist.label(), m.view == movieWatchlist), Intent: "view:watchlist", Keywords: "trakt home saved queue"},
 		Command{Category: "View", Title: choiceLabel(movieRecent.label(), m.view == movieRecent), Intent: "view:recent", Keywords: "browse latest movies series"},
 		Command{Category: "View", Title: choiceLabel(movieWatched.label(), m.view == movieWatched), Intent: "view:watched", Keywords: "trakt watched films history"},
+		Command{Category: "View", Title: choiceLabel(movieInProgress.label(), m.view == movieInProgress), Intent: "view:in-progress", Keywords: "trakt continue started shows series"},
 	)
 	if m.canAttachSubtitle() {
 		cmds = append(cmds, Command{Category: "Playback", Title: "Play with subtitle file…", Intent: "play:subtitle", Keywords: "captions English local srt vtt ass ssa"})
@@ -439,7 +505,7 @@ func (m *moviePicker) applyMovieCommand(intent string) tea.Cmd {
 		m.openSubtitleInput()
 	case "source:anime":
 		return m.leave(MediaAnime)
-	case "view:recent", "view:watchlist", "view:watched":
+	case "view:recent", "view:watchlist", "view:watched", "view:in-progress":
 		if m.dialog.mode == movieAccountDisconnecting || (m.track != nil && m.track.saving) {
 			return nil // don't interrupt a write to start browsing
 		}
@@ -448,6 +514,8 @@ func (m *moviePicker) applyMovieCommand(intent string) tea.Cmd {
 			return m.showView(movieRecent)
 		case "view:watched":
 			return m.showView(movieWatched)
+		case "view:in-progress":
+			return m.showView(movieInProgress)
 		default:
 			return m.showView(movieWatchlist)
 		}

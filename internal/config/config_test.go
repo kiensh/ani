@@ -15,6 +15,22 @@ func withTempConfig(t *testing.T) {
 	t.Cleanup(func() { configFile = old })
 }
 
+func TestAutoTrackDefaultsAndKeepsOptOut(t *testing.T) {
+	withTempConfig(t)
+	for _, tc := range []struct {
+		json string
+		want bool
+	}{{`{}`, true}, {`{"auto_track":false}`, false}, {`{"auto_track":true}`, true}} {
+		if err := os.WriteFile(configFile, []byte(tc.json), 0600); err != nil {
+			t.Fatal(err)
+		}
+		SaveFilters("", "", "newest", "torrent")
+		if got := Load().AutoTrack; got != tc.want {
+			t.Errorf("%s: got %t", tc.json, got)
+		}
+	}
+}
+
 func TestAnidbOverrideRoundTrip(t *testing.T) {
 	withTempConfig(t)
 

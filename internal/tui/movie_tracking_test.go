@@ -12,6 +12,7 @@ import (
 
 type trackerStub struct {
 	writeErr               error
+	completion             *trakt.Completion
 	id, watchlist, watched int
 	episodes               []trakt.Episode
 }
@@ -21,17 +22,20 @@ func (s *trackerStub) AddWatchlist(_ context.Context, t trakt.Title) error {
 	s.watchlist++
 	return s.writeErr
 }
-func (s *trackerStub) MarkWatched(_ context.Context, t trakt.Title, season, episode int) error {
-	if t.Kind != "movie" || season != 0 || episode != 0 {
-		panic("only movie IDs may be sent to this method")
-	}
+func (s *trackerStub) CompletePlayback(_ context.Context, t trakt.Title, e *trakt.Episode) (trakt.Completion, error) {
 	s.id = t.ID
-	s.watched++
-	return s.writeErr
-}
-func (s *trackerStub) MarkEpisodeWatched(_ context.Context, e trakt.Episode) error {
-	s.episodes = append(s.episodes, e)
-	return s.writeErr
+	switch {
+	case t.Kind == "movie" && e == nil:
+		s.watched++
+	case t.Kind == "series" && e != nil:
+		s.episodes = append(s.episodes, *e)
+	default:
+		panic("expected a movie or a specific episode of the selected show")
+	}
+	if s.completion != nil {
+		return *s.completion, s.writeErr
+	}
+	return trakt.Completion{HistoryConfirmed: s.writeErr == nil}, s.writeErr
 }
 func movieKey(s string) tea.KeyMsg { return tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(s)} }
 
@@ -69,6 +73,27 @@ func TestTraktConfirmExactEpisode(t *testing.T) {
 	finishMovieLoad(t, m, write)
 	if len(s.episodes) != 1 || s.episodes[0] != ep || s.watched != 0 || s.watchlist != 0 || m.track != nil || !strings.Contains(m.View(), "marked watched") {
 		t.Fatalf("bad confirmation: %+v %s", s, m.View())
+	}
+}
+
+func TestMovieManualCompletionKeepsHistoryOnCleanupFailure(t *testing.T) {
+	first := trakt.Episode{ID: 10, Season: 1, Number: 1}
+	next := trakt.Episode{ID: 20, Season: 2, Number: 1}
+	s := &trackerStub{writeErr: errors.New("cleanup failed"), completion: &trakt.Completion{HistoryConfirmed: true, Next: &next}}
+	m := trackingPicker(s, trakt.Title{ID: 42, Name: "Show", Kind: "series"})
+	m.view, m.stage, m.seasons = movieInProgress, movieEpisodes, []int{1, 2}
+	m.bySeason = map[int][]trakt.Episode{1: {first}, 2: {next}}
+	m.Update(movieKey("m"))
+	_, write := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if _, again := m.Update(tea.KeyMsg{Type: tea.KeyEnter}); again != nil {
+		t.Fatal("double submission while the explicit mark was being saved")
+	}
+	finishMovieLoad(t, m, write)
+	if len(s.episodes) != 1 || s.episodes[0] != first || s.id != 42 || s.watched+s.watchlist != 0 {
+		t.Fatal("the manual completion was not a single operation on the exact show/episode")
+	}
+	if m.status.confirmed == nil || *m.status.confirmed.episode != first || m.notice == "" || m.problem != "cleanup failed" || !m.shelfStale || m.episodes()[m.cursor[movieEpisodes]] != next {
+		t.Fatalf("lost confirmed history, error, or resume navigation: %s", m.View())
 	}
 }
 

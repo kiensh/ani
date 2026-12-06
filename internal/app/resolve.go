@@ -2,62 +2,72 @@ package app
 
 import (
 	"fmt"
-	"os"
 
 	"ani/internal/mal"
 	"ani/internal/playable"
 	"ani/internal/tui"
-
-	gomal "github.com/nstratos/go-myanimelist/mal"
 )
 
-// MalWriteBack updates MAL progress after a play/download (best-effort, no-op
-// when the item has no MAL id — e.g. a direct AniDB id or the latest-uploads
-// view). Prompts to mark the series completed when the last episode is reached.
-func MalWriteBack(item *mal.Item, pick *playable.Release, opt *Options) {
-	if item == nil || item.MalID == 0 || pick.IsBatch {
-		return
+// MAL stores one contiguous watched count, not a set of independently watched
+// episodes. A skipped episode, season pack or unidentified file cannot advance it.
+func animeEpisode(item *mal.Item, pick *playable.Release) int {
+	if item == nil || item.MalID <= 0 || pick == nil || pick.IsBatch || (!pick.IsStream() && pick.FileCount != 1) {
+		return 0
 	}
-	watched := item.WatchedEps
-	if pick.Episode > 0 {
-		watched = pick.Episode
+	ep := pick.Episode
+	if ep == 0 && item.TotalEps == 1 {
+		ep = 1
+	} // one-episode movies/specials don't always carry an episode number
+	if ep <= 0 || (item.TotalEps > 0 && ep > item.TotalEps) {
+		return 0
 	}
-	// For movies/specials (TotalEps == 1), the release has no episode number,
-	// so just set watched to 1 (watched the whole thing).
-	if item.TotalEps == 1 && pick.Episode == 0 {
-		watched = 1
-	}
-
-	// Determine the status to send. Default: keep current status.
-	// Only change to "watching" if not in the list yet or plan_to_watch.
-	status := gomal.AnimeStatus(item.ListStatus)
-	if status == "" || status == gomal.AnimeStatusPlanToWatch {
-		status = gomal.AnimeStatusWatching
-	}
-
-	// Prompt to mark completed when the last episode is reached and the status
-	// is not already "completed" (covers dropped, on_hold, etc).
-	if item.TotalEps > 0 && watched >= item.TotalEps && status != gomal.AnimeStatusCompleted {
-		if opt.DryRun {
-			fmt.Fprintf(os.Stderr, "DRY-RUN: would prompt to mark completed\n")
-		} else {
-			// RunCompletedPrompt shows a green success flash on yes, so no
-			// separate log line is needed here.
-			if promptCompleted(item.Title) {
-				status = gomal.AnimeStatusCompleted
-			}
-		}
-	}
-
-	if err := mal.Update(item.MalID, watched, status, opt.DryRun, opt.Debug); err != nil {
-		fmt.Fprintf(os.Stderr, "MAL update failed: %v\n", err)
-	}
-	mal.RefreshItem(item, opt.DryRun, opt.Debug)
+	return ep
 }
 
-// promptCompleted asks whether to mark the anime completed via the green-flash
-// modal. Returns true for yes.
-func promptCompleted(title string) bool {
-	ok, _ := tui.RunCompletedPrompt(title)
-	return ok
+type malCompletionOps struct {
+	read    func(int, bool) (mal.Item, error)
+	write   func(int, int, string, bool, bool) error
+	confirm func(string) bool
 }
+
+// Called only after verified coverage. Re-read account progress after the
+// player exits, not before a feature-length film. Never regress the count or
+// automatically claim that unwatched intervening episodes were seen.
+func finishAnime(item *mal.Item, pick *playable.Release, debug bool, ops malCompletionOps) (string, error) {
+	ep := animeEpisode(item, pick)
+	if ep == 0 {
+		return "Cannot identify one MAL episode; progress unchanged.", nil
+	}
+	fresh, err := ops.read(item.MalID, debug)
+	if err != nil {
+		return "", fmt.Errorf("could not verify MAL progress; no update sent: %w", err)
+	}
+	if fresh.MalID != item.MalID || fresh.WatchedEps < 0 {
+		return "", fmt.Errorf("could not verify the MAL entry; no update sent")
+	}
+	// Preserve the session's AniDB mapping and other provider-only fields.
+	item.WatchedEps, item.ListStatus, item.TotalEps = fresh.WatchedEps, fresh.ListStatus, fresh.TotalEps
+	if animeEpisode(&fresh, pick) != ep {
+		return "Episode could not be verified against MAL; progress unchanged.", nil
+	}
+	if ep <= fresh.WatchedEps || fresh.ListStatus == "completed" {
+		return "Already watched on MAL; progress unchanged.", nil
+	}
+	if ep != fresh.WatchedEps+1 {
+		return fmt.Sprintf("MAL is at episode %d; skipped automatic update to %d. Use Set Episode to change it manually.", fresh.WatchedEps, ep), nil
+	}
+	status := fresh.ListStatus
+	if status == "" || status == "plan_to_watch" {
+		status = "watching"
+	}
+	if fresh.TotalEps > 0 && ep == fresh.TotalEps && ops.confirm(fresh.Title) {
+		status = "completed"
+	}
+	if err := ops.write(item.MalID, ep, status, false, debug); err != nil {
+		return "", fmt.Errorf("MAL progress update not confirmed: %w", err)
+	}
+	item.WatchedEps, item.ListStatus = ep, status
+	return fmt.Sprintf("MAL: episode %d watched · %s", ep, mal.TitleCase(status)), nil
+}
+
+func promptCompleted(title string) bool { ok, _ := tui.RunCompletedPrompt(title); return ok }

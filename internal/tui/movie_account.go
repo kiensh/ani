@@ -14,6 +14,7 @@ type MovieAccount interface {
 	MovieTracker
 	Watchlist(context.Context) ([]trakt.Title, error)
 	WatchedMovies(context.Context) ([]trakt.Title, error)
+	InProgress(context.Context) ([]trakt.Title, error)
 	IsWatched(context.Context, trakt.Title, int, int) (bool, error)
 	WatchedProgress(context.Context, trakt.Title) (trakt.ShowProgress, error)
 	Connected() bool
@@ -129,6 +130,7 @@ func (m *moviePicker) startLogin() tea.Cmd {
 		return nil
 	}
 	m.track = nil
+	m.problem, m.notice = "", ""
 	ctx, id := m.beginRequest()
 	m.dialog = movieAccountDialog{mode: movieAccountWaiting}
 	// Login both issues the prompt and polls until approval. Hand the prompt
@@ -225,7 +227,7 @@ func (m *moviePicker) accountView() string {
 		if m.connected {
 			connect, skip = "Reauthorize Trakt", "Keep current account"
 		}
-		lines = []string{TitleStyle.Render("Trakt account (optional)"), "Connect to save a watchlist and mark movies or episodes watched.", "Browsing and playback never require an account.", ""}
+		lines = []string{TitleStyle.Render("Trakt account (optional)"), "By default, linked playback reaching 90% marks a movie or episode watched.", "Completed titles may leave your watchlist. Set auto_track: false for manual tracking.", "Browsing and playback never require an account.", ""}
 		if m.dialog.skip {
 			lines = append(lines, "  "+connect, SelectedStyle.Render(CursorGlyph+skip))
 		} else {

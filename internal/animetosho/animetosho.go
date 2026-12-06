@@ -148,6 +148,7 @@ func (r *Release) Playable() *playable.Release {
 		Resolution: r.Resolution,
 		Episode:    r.Episode,
 		IsBatch:    r.IsBatch,
+		FileCount:  r.Entry.FileCount,
 		DateAdded:  r.Entry.DateAdded,
 		SizeBytes:  r.Entry.SizeBytes,
 		Seeders:    r.Entry.Seeders,

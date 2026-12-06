@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"context"
 	"fmt"
 	"time"
 
@@ -23,6 +24,25 @@ type movieHistoryStatus struct {
 	watched  bool               // movie play history
 	progress trakt.ShowProgress // series / individual episodes
 	retry    time.Time          // a failed read is unknown; don't hammer it on every focus
+}
+
+func (h movieHistoryStatus) retryDue() bool {
+	return !h.retry.IsZero() && time.Now().After(h.retry)
+}
+
+func readSeriesStatus(ctx context.Context, a MovieAccount, title trakt.Title) movieHistoryStatus {
+	p, err := a.WatchedProgress(ctx, title)
+	if err != nil {
+		return movieHistoryStatus{retry: time.Now().Add(statusBackoff)}
+	}
+	return movieHistoryStatus{progress: p}
+}
+
+func (s *movieStatus) rememberHistory(k previewID, h movieHistoryStatus) {
+	if s.history == nil {
+		s.history = make(map[previewID]movieHistoryStatus)
+	}
+	s.history[k] = h
 }
 
 func (m *moviePicker) resetStatus() {
@@ -116,7 +136,7 @@ func (m *moviePicker) statusCmd(t trakt.Title) tea.Cmd {
 		}
 	}
 	h, cached := s.history[k]
-	if !cached || (!h.retry.IsZero() && time.Now().After(h.retry)) {
+	if !cached || h.retryDue() {
 		switch t.Kind {
 		case "movie":
 			if _, ok := s.movieWatched(t); !ok && !(m.view == movieWatched && m.cancel != nil) {
@@ -127,8 +147,7 @@ func (m *moviePicker) statusCmd(t trakt.Title) tea.Cmd {
 			}
 		case "series":
 			history = func() tea.Msg {
-				p, err := a.WatchedProgress(ctx, t)
-				return movieHistoryStatusMsg{generation, k, movieHistoryStatus{progress: p}, err}
+				return movieHistoryStatusMsg{generation, k, readSeriesStatus(ctx, a, t), nil}
 			}
 		}
 	}

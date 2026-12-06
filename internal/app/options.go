@@ -3,9 +3,10 @@ package app
 // Options holds the runtime knobs parsed from the (hidden) flags + config and
 // threaded through every call that needs them.
 type Options struct {
-	Debug  bool
-	DryRun bool
-	Movies bool // open the separate movie/TV catalog, leaving the anime source unchanged
+	Debug     bool
+	DryRun    bool
+	AutoTrack bool // use measured mpv coverage for MAL/Trakt writes
+	Movies    bool // open the separate movie/TV catalog, leaving the anime source unchanged
 
 	Player  string // streaming player (mpv default)
 	Dir     string // download directory (default cwd)

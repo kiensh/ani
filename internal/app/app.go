@@ -703,39 +703,23 @@ func latestLoop(opt *Options, item *mal.Item, aired *tui.AiredCache, health *tui
 // episode itself.
 func playLoop(opt *Options, item *mal.Item, fetch func(int) []*playable.Release, disableEpisode bool, aired *tui.AiredCache, health *tui.ProviderHealth, firstEpisode int) error {
 	first := true
+	ops := animePlayer(opt)
+	var notice string
 	for {
 		ep := 0
 		if first {
 			ep = firstEpisode
 			first = false
 		}
-		pick, action, err := pickReleaseTUI(item, opt, fetch, disableEpisode, aired, health, ep)
+		pick, action, err := pickReleaseTUI(item, opt, fetch, disableEpisode, aired, health, ep, notice)
 		if err != nil {
 			return err // errBackToAnime propagates to Run
 		}
 		AnnouncePick(pick)
-		// action comes from the release picker (Enter = play, d = download).
-		if pick.IsStream() {
-			// hianime stream: play via mpv+URL (with the stream host's required
-			// referer and the subtitle track when present). Download isn't
-			// applicable.
-			if action == "download" {
-				fmt.Fprintln(os.Stderr, "ani: download not supported for streams")
-			} else {
-				if err := player.RunPlayURL(pick.StreamURL, pick.Title, pick.Referer, pick.SubtitleURL, opt.Player, opt.DryRun); err != nil {
-					return err
-				}
-			}
-		} else if action == "download" {
-			if err := player.RunDownload(pick.Magnet, opt.Dir, opt.DryRun); err != nil {
-				return err
-			}
-		} else {
-			if err := player.RunPlay(pick.Magnet, pick.Title, opt.Player, opt.DryRun); err != nil {
-				return err
-			}
+		notice, err = playAnimeRelease(item, pick, action, opt, ops)
+		if err != nil {
+			return err
 		}
-		MalWriteBack(item, pick, opt)
 		if opt.DryRun {
 			return nil // one iteration: print commands, then exit
 		}
@@ -846,7 +830,7 @@ func cachedFetch(aid int, cache *releaseCache, health *tui.ProviderHealth) func(
 // first release so exec commands can be printed without a TUI. Returns the
 // chosen release and action ("play"/"download"); disableEpisode suppresses the
 // episode filter (latest-uploads view).
-func pickReleaseTUI(item *mal.Item, opt *Options, fetch func(int) []*playable.Release, disableEpisode bool, aired *tui.AiredCache, health *tui.ProviderHealth, defaultEpisode int) (*playable.Release, string, error) {
+func pickReleaseTUI(item *mal.Item, opt *Options, fetch func(int) []*playable.Release, disableEpisode bool, aired *tui.AiredCache, health *tui.ProviderHealth, defaultEpisode int, notice string) (*playable.Release, string, error) {
 	sortName := ui.SortForProvider(opt.Sort, opt.Source)
 	if opt.DryRun {
 		ep := max(defaultEpisode, 0) // DefaultEpisodeAll → plain "all" fetch
@@ -862,7 +846,7 @@ func pickReleaseTUI(item *mal.Item, opt *Options, fetch func(int) []*playable.Re
 		return view[0], "play", nil
 	}
 	res, err := tui.RunReleasePicker(item, opt.Group, opt.Quality, sortName, fetch, disableEpisode, player.CopyToClipboard,
-		latestEpisodeFn(*opt, health), aired, health, defaultEpisode, opt.Source, opt.Debug)
+		latestEpisodeFn(*opt, health), aired, health, defaultEpisode, opt.Source, opt.Debug, notice)
 	if err != nil {
 		return nil, "", err
 	}
@@ -949,8 +933,8 @@ Anime:           Season and My List are anime views (: → View or v while brows
 Not logged in:   AnimeTosho series search, or the latest uploads.
 
 Movies & TV:     Trakt supplies titles, posters, seasons and episodes. / searches Trakt.
-                 v cycles My Watchlist, Recent Releases, and Watched Movies; : View
-                 selects a shelf directly. FlixHQ is contacted only when you play.
+                 v cycles My Watchlist, Recent Releases, Watched Movies, and In Progress.
+                 : → View selects a shelf directly. FlixHQ is contacted only when you play.
                  The picker offers Trakt sign-in, or you can browse without it.
                  L opens Trakt login. Enter uses English captions when available;
                  s plays the selected movie/episode with your own subtitle file.
@@ -960,5 +944,9 @@ Anime provider: set "source" in config.json to "torrent" (default: AnimeTosho to
           via webtorrent) or "hianime" (hianime.fm streaming via mpv — sub/dub +
           quality selection in the release picker).
 
-Config: $XDG_CONFIG_HOME/ani/config.json  (player, dir, group/quality/sort, source)`)
+Tracking: With a linked account, playing 90% of the unique timeline in one mpv session
+          can mark an item watched. Downloads and dry runs never update progress.
+          Set "auto_track": false in config.json to use manual tracking only.
+
+Config: ani/config.json in your OS user config directory (player, dir, filters, source, auto_track)`)
 }

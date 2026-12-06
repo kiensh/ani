@@ -12,12 +12,13 @@ import (
 // Config lives at $XDG_CONFIG_HOME/ani/config.json (falls back to
 // ~/.config/ani/config.json on macOS via os.UserConfigDir). Missing file = defaults.
 type Config struct {
-	Group   string `json:"group"`   // default group pre-filter, "" = All
-	Quality string `json:"quality"` // default quality filter, "" = All
-	Sort    string `json:"sort"`    // default sort: newest|oldest|smallest|largest|seeders (torrent only)
-	Player  string `json:"player"`  // streaming player, default mpv
-	Dir     string `json:"dir"`     // default download dir, "" = cwd
-	Source  string `json:"source"`  // provider: "torrent" (default) | "hianime"
+	Group     string `json:"group"`      // default group pre-filter, "" = All
+	Quality   string `json:"quality"`    // default quality filter, "" = All
+	Sort      string `json:"sort"`       // default sort: newest|oldest|smallest|largest|seeders (torrent only)
+	Player    string `json:"player"`     // streaming player, default mpv
+	Dir       string `json:"dir"`        // default download dir, "" = cwd
+	Source    string `json:"source"`     // provider: "torrent" (default) | "hianime"
+	AutoTrack bool   `json:"auto_track"` // sync only verified mpv completions to a connected account
 
 	// Per-provider filter preferences (so switching providers doesn't clobber).
 	HianimeGroup   string `json:"hianime_group"`   // hianime audio filter: "" | "sub" | "dub"
@@ -31,7 +32,7 @@ type Config struct {
 
 // Default returns the built-in default config.
 func Default() Config {
-	return Config{Sort: "newest", Player: "mpv"}
+	return Config{Sort: "newest", Player: "mpv", AutoTrack: true}
 }
 
 // configFile overrides the on-disk config path (used by tests); empty means

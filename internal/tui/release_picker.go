@@ -141,7 +141,11 @@ type latestEpMsg struct {
 }
 
 func (m *releasePicker) Init() tea.Cmd {
-	return tea.Batch(m.fetchCmd(m.filter.Episode), m.airedFetchCmd())
+	var clear tea.Cmd
+	if m.toast != "" {
+		clear = tea.Tick(5*time.Second, func(time.Time) tea.Msg { return clearToastMsg{} })
+	}
+	return tea.Batch(m.fetchCmd(m.filter.Episode), m.airedFetchCmd(), clear)
 }
 
 // airedFetchCmd fetches the latest aired episode for the "watched/aired/total"

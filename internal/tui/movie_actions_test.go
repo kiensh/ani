@@ -145,8 +145,8 @@ func TestMovieActionsUnavailableOrCancelled(t *testing.T) {
 	m.Update(movieKey("w"))
 	_, save := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	finishMovieLoad(t, m, save)
-	if m.home.titles == nil || m.problem != "unavailable" {
-		t.Fatal("failed write dirtied the watchlist or hid the error")
+	if m.home.titles != nil || m.problem != "unavailable" {
+		t.Fatal("ambiguous write retained a private shelf snapshot or hid the error")
 	}
 	m.connected = false
 	m.Update(tea.KeyMsg{Type: tea.KeySpace})

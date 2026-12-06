@@ -3,6 +3,8 @@ package tui
 import (
 	"fmt"
 	"strings"
+
+	"github.com/charmbracelet/lipgloss"
 )
 
 // Movies, series, seasons and episodes populate Anime's browser slots. Trakt
@@ -41,14 +43,25 @@ func (m *moviePicker) browserPage(l browserLayout) browserPage {
 		return ""
 	}}
 	p.list.empty = wrap(m.emptyBrowseHint(), l.listW)
+	// A successful history update and a failed cleanup/readback can coexist.
+	// Keep both facts visible, even if their combined text exceeds the footer.
+	feedback, style := m.notice, ProgressStyle
 	if m.problem != "" {
-		p.notice = ErrorStyle.Render(m.problem)
-	} else if m.notice != "" {
-		p.notice = ProgressStyle.Render(m.notice)
+		if feedback != "" {
+			feedback += " · "
+		}
+		feedback += m.problem
+		style = ErrorStyle
+	}
+	if feedback != "" {
+		p.notice = style.Render(feedback)
+		if p.preview != "" && l.detailH > 0 && lipgloss.Width(feedback) > l.width {
+			p.preview = style.Render(wrap(feedback, l.detailW)) + "\n" + p.preview
+		}
 	}
 	p.help = "Tab source: Anime  v view  : command  / search  Enter select  q quit  j/k move"
 	if m.stage == movieTitles && m.view == movieWatchlist {
-		p.help = "Tab source: Anime  v view  : Watched Movies  / search  : command  q quit"
+		p.help = "Tab Anime  v view  : Watched Movies / In Progress  / search  q quit"
 	}
 	if len(m.titleActions()) > 0 {
 		p.help = "Space actions  " + p.help
@@ -86,7 +99,7 @@ func (m *moviePicker) browserPage(l browserLayout) browserPage {
 	}
 	if m.problem != "" && p.list.count == 0 && p.modal == "" && p.leftOverride == "" {
 		p.list.empty = strings.TrimSpace(ErrorStyle.Render(wrap(m.problem, l.listW)) + "\n" + p.list.empty)
-		p.notice = ""
+		p.notice = ProgressStyle.Render(m.notice) // the read/write error is already in the list
 	}
 	return p
 }

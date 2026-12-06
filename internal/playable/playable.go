@@ -18,6 +18,7 @@ type Release struct {
 	IsBatch    bool
 
 	// Torrent-only.
+	FileCount int // only an identified single-file torrent is eligible for automatic episode tracking
 	DateAdded string
 	SizeBytes int64
 	Seeders   int

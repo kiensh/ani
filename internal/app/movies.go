@@ -19,25 +19,36 @@ import (
 // after the picker releases the terminal for an explicit movie or episode play.
 func browseMovies(opt *Options, state *tui.MovieState) (tui.MediaSource, error) {
 	catalog := trakt.New()
-	play := func(t trakt.Title, ep *trakt.Episode, subtitleFile string) error {
+	play := func(t trakt.Title, ep *trakt.Episode, subtitleFile string) (tui.MoviePlaybackResult, error) {
 		var choose choosePlaybackSource // A dry-run must never open a picker.
 		if !opt.DryRun {
 			if _, err := exec.LookPath("yt-dlp"); err != nil {
-				return fmt.Errorf("FlixHQ playback needs yt-dlp on PATH (used by mpv)")
+				return tui.MoviePlaybackResult{}, fmt.Errorf("FlixHQ playback needs yt-dlp on PATH (used by mpv)")
 			}
 			choose = tui.ChoosePlaybackSource
 			fmt.Fprintf(os.Stderr, "FlixHQ: looking for a playback source for %s…\n", t.Name)
 		}
-		return playTraktMovie(context.Background(), flixhq.New(), t, ep, choose, subtitleFile, os.Stderr, func(r *playable.Release) error {
-			AnnouncePick(r)
-			if err := player.RunPlayURL(r.StreamURL, r.Title, r.Referer, r.SubtitleURL, opt.Player, opt.DryRun); err != nil {
-				return fmt.Errorf("Vidmoly playback: %w (the link may be unavailable; use mpv with an up-to-date yt-dlp)", err)
-			}
-			return nil
+		ctx := context.Background()
+		return playAndTrackMovie(ctx, opt, catalog, t, ep, func(track bool) (player.WatchResult, error) {
+			var watch player.WatchResult
+			err := playTraktMovie(ctx, flixhq.New(), t, ep, choose, subtitleFile, os.Stderr, func(r *playable.Release) error {
+				AnnouncePick(r)
+				var err error
+				if track {
+					watch, err = player.RunTrackedPlayURL(r.StreamURL, r.Title, r.Referer, r.SubtitleURL, opt.Player, false)
+				} else {
+					err = player.RunPlayURL(r.StreamURL, r.Title, r.Referer, r.SubtitleURL, opt.Player, opt.DryRun)
+				}
+				if err != nil {
+					return fmt.Errorf("Vidmoly playback: %w (the link may be unavailable; use mpv with an up-to-date yt-dlp)", err)
+				}
+				return nil
+			})
+			return watch, err
 		})
 	}
 	if opt.DryRun {
-		return "", dryRunMovies(catalog, opt.Query, play)
+		return "", dryRunMovies(catalog, opt.Query, func(t trakt.Title, ep *trakt.Episode, file string) error { _, err := play(t, ep, file); return err })
 	}
 	return tui.RunMoviePicker(opt.Query, catalog, play, catalog, browser.Open, state)
 }

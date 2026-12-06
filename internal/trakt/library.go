@@ -146,10 +146,11 @@ func completeAggregate(h http.Header, n int) bool {
 }
 
 type mediaEpisode struct {
-	Season *int // Distinguish an absent season from an explicit season zero.
-	Number int
-	Title  string
-	IDs    traktIDs
+	Season     *int // Distinguish an absent season from an explicit season zero.
+	Number     int
+	Title      string
+	IDs        traktIDs
+	FirstAired string `json:"first_aired"`
 }
 
 type historyRow struct {
@@ -225,13 +226,9 @@ func (c *Client) historyTarget(ctx context.Context, t Title, season, episode int
 		if season < 0 || episode <= 0 {
 			return target{}, errors.New("Trakt: choose a specific season and episode")
 		}
-		var e mediaEpisode
-		path := fmt.Sprintf("/shows/%d/seasons/%d/episodes/%d", t.ID, season, episode)
-		if err := c.do(ctx, http.MethodGet, path, nil, &e, false); err != nil {
-			return target{}, fmt.Errorf("resolve Trakt episode S%dE%d: %w", season, episode, err)
-		}
-		if e.Season == nil || *e.Season != season || e.Number != episode || e.IDs.Trakt <= 0 {
-			return target{}, fmt.Errorf("Trakt: could not confirm the ID for episode S%dE%d", season, episode)
+		e, err := c.resolveEpisode(ctx, t.ID, season, episode)
+		if err != nil {
+			return target{}, err
 		}
 		return target{"episodes", e.IDs.Trakt}, nil
 	default:
@@ -239,25 +236,42 @@ func (c *Client) historyTarget(ctx context.Context, t Title, season, episode int
 	}
 }
 
-func (c *Client) watched(ctx context.Context, item target) (bool, error) {
+func (c *Client) resolveEpisode(ctx context.Context, showID, season, number int) (mediaEpisode, error) {
+	var e mediaEpisode
+	path := fmt.Sprintf("/shows/%d/seasons/%d/episodes/%d", showID, season, number)
+	if err := c.do(ctx, http.MethodGet, path, nil, &e, false); err != nil {
+		return mediaEpisode{}, fmt.Errorf("resolve Trakt episode S%dE%d: %w", season, number, err)
+	}
+	if e.Season == nil || *e.Season != season || e.Number != number || e.IDs.Trakt <= 0 {
+		return mediaEpisode{}, fmt.Errorf("Trakt: could not confirm the ID for episode S%dE%d", season, number)
+	}
+	return e, nil
+}
+
+func (c *Client) lastPlay(ctx context.Context, item target) (*historyRow, error) {
 	var rows []historyRow
 	path := fmt.Sprintf("/users/me/history/%s/%d?page=1&limit=1", item.group, item.id)
 	h, err := c.doWithHeaders(ctx, http.MethodGet, path, nil, &rows, true)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	if rows != nil && len(rows) == 0 && completeAggregate(h, 0) {
-		return false, nil
+		return nil, nil
 	}
 	if len(rows) == 1 {
-		r := rows[0]
+		r := &rows[0]
 		if item.group == "movies" && r.Type == "movie" && r.Movie != nil && r.Movie.IDs.Trakt == item.id ||
 			item.group == "episodes" && r.Type == "episode" && r.Episode != nil && r.Episode.IDs.Trakt == item.id {
-			return true, nil
+			return r, nil
 		}
 	}
 	// A null/malformed or mismatched response is not evidence of no plays.
-	return false, errors.New("Trakt: could not verify watched status for this item")
+	return nil, errors.New("Trakt: could not verify watched status for this item")
+}
+
+func (c *Client) watched(ctx context.Context, item target) (bool, error) {
+	play, err := c.lastPlay(ctx, item)
+	return play != nil, err
 }
 
 // IsWatched checks history for exactly one movie or episode, regardless of
@@ -298,16 +312,20 @@ func (c *Client) markTargetWatched(ctx context.Context, item target) error {
 	return c.syncAdd(ctx, "/sync/history", item)
 }
 
+type syncObject struct {
+	IDs traktIDs `json:"ids"`
+}
+
+func (item target) body() map[string][]syncObject {
+	return map[string][]syncObject{item.group: {{IDs: traktIDs{Trakt: item.id}}}}
+}
+
 func (c *Client) syncAdd(ctx context.Context, path string, item target) error {
-	type object struct {
-		IDs traktIDs `json:"ids"`
-	}
-	body := map[string][]object{item.group: {{IDs: traktIDs{Trakt: item.id}}}}
 	var result struct {
-		Added, Existing, Updated map[string]int
+		Added, Existing, Updated map[string]*int
 		NotFound                 map[string][]json.RawMessage `json:"not_found"`
 	}
-	if err := c.do(ctx, http.MethodPost, path, body, &result, true); err != nil {
+	if err := c.do(ctx, http.MethodPost, path, item.body(), &result, true); err != nil {
 		var status *statusError
 		if path == "/sync/watchlist" && errors.As(err, &status) && status.StatusCode == 420 {
 			return fmt.Errorf("Trakt watchlist limit reached; remove an item before adding another: %w", err)
@@ -319,14 +337,22 @@ func (c *Client) syncAdd(ctx context.Context, path string, item target) error {
 			return errors.New("Trakt: selected item not found; the update was not confirmed")
 		}
 	}
-	count := result.Added[item.group]
+	other := result.Updated
 	if path == "/sync/watchlist" {
-		count += result.Existing[item.group]
-	} else {
-		count += result.Updated[item.group]
+		other = result.Existing
+	}
+	invalid := errors.New("Trakt: sync response did not confirm the requested item")
+	count := 0
+	for _, counts := range []map[string]*int{result.Added, other} {
+		for group, n := range counts {
+			if n == nil || *n < 0 || *n > 1 || group != item.group && *n != 0 {
+				return invalid
+			}
+			count += *n
+		}
 	}
 	if count != 1 {
-		return errors.New("Trakt: sync response did not confirm the requested item")
+		return invalid
 	}
 	return nil
 }

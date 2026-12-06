@@ -14,10 +14,13 @@ const (
 	movieWatchlist movieView = iota // also the return view for an explicit CLI search
 	movieRecent
 	movieWatched
+	movieInProgress
 	movieResults
 )
 
-func (v movieView) accountShelf() bool { return v == movieWatchlist || v == movieWatched }
+func (v movieView) accountShelf() bool {
+	return v == movieWatchlist || v == movieWatched || v == movieInProgress
+}
 
 func (v movieView) label() string {
 	switch v {
@@ -27,6 +30,8 @@ func (v movieView) label() string {
 		return "Trakt Recent Releases"
 	case movieWatched:
 		return "Watched Movies"
+	case movieInProgress:
+		return "In Progress"
 	}
 	return "Search"
 }
@@ -37,6 +42,8 @@ func (v movieView) nextShelf() movieView {
 		return movieRecent
 	case movieRecent:
 		return movieWatched
+	case movieWatched:
+		return movieInProgress
 	default:
 		return movieWatchlist
 	}
@@ -50,9 +57,10 @@ type movieListing struct {
 }
 
 type movieBrowseLoaded struct {
-	id     int
-	titles []trakt.Title
-	err    error
+	id       int
+	selected previewID // preserve exact title identity across refresh/reordering
+	titles   []trakt.Title
+	err      error
 }
 
 func (m *moviePicker) loadBrowse() tea.Cmd {
@@ -65,25 +73,34 @@ func (m *moviePicker) loadBrowse() tea.Cmd {
 		fetch = m.account.Watchlist
 	case movieWatched:
 		fetch = m.account.WatchedMovies
+	case movieInProgress:
+		fetch = m.account.InProgress
 	case movieRecent:
 		fetch = m.catalog.RecentReleases
 	default:
 		return nil
 	}
+	title, _ := m.focusedMovie()
+	selected := previewKey(title)
 	if m.view.accountShelf() {
 		// Supersede any concurrent preview read of this shelf, even when
-		// refreshing the very same selected row.
+		// refreshing the very same selected row. Keep only its cursor/ID if
+		// a write invalidated membership: a failed read can't restore it.
 		m.stopPreview()
-		if m.view == movieWatchlist {
+		if m.shelfStale {
+			m.titles = nil
+		}
+		switch m.view {
+		case movieWatchlist:
 			m.status.watchlist = nil
-		} else {
+		case movieWatched:
 			m.status.watched = nil
 		}
 	}
 	ctx, id := m.beginRequest()
 	return func() tea.Msg {
 		titles, err := fetch(ctx)
-		return movieBrowseLoaded{id, titles, err}
+		return movieBrowseLoaded{id, selected, titles, err}
 	}
 }
 
@@ -93,7 +110,11 @@ func (m *moviePicker) loadedBrowse(msg movieBrowseLoaded) {
 	}
 	m.stopLoad()
 	if msg.err != nil {
-		m.problem = msg.err.Error()
+		if m.problem != "" {
+			m.problem += "; shelf refresh: " + msg.err.Error()
+		} else {
+			m.problem = msg.err.Error()
+		}
 		return
 	}
 	// Only these complete authenticated reads prove a title is absent. Keep
@@ -107,16 +128,15 @@ func (m *moviePicker) loadedBrowse(msg movieBrowseLoaded) {
 			m.status.watched = statusSet(msg.titles)
 		}
 	}
-	selected, ok := m.focusedMovie()
 	m.titles = msg.titles
 	if m.titles == nil {
 		m.titles = []trakt.Title{} // a valid empty shelf, not an interrupted load
 	}
 	m.shelfStale = false
 	m.cursor[movieTitles] = min(m.cursor[movieTitles], max(0, len(m.titles)-1))
-	if ok { // Keep the selected identity when refreshing a reordered shelf.
+	if msg.selected.id > 0 { // Keep the selected identity when refreshing a reordered shelf.
 		for i, t := range m.titles {
-			if t.ID == selected.ID && t.Kind == selected.Kind {
+			if previewKey(t) == msg.selected {
 				m.cursor[movieTitles] = i
 				break
 			}
@@ -184,12 +204,11 @@ func (m *moviePicker) forgetAccountShelves() {
 	}
 }
 
-// A write can change both watchlist membership and the watched shelf. Only the
-// current shelf and a search's return address can be cached. Keep episode rows
+// A history write may change Watchlist, Watched Movies, and In Progress. Only
+// the current shelf and a search's return address can be cached. Keep episode rows
 // intact until the user backs out of the show; replacing them mid-drilldown
 // could silently attach those episodes to a different title.
 func (m *moviePicker) invalidateAccountShelves() {
-	m.resetStatus()
 	if m.view.accountShelf() {
 		m.shelfStale = true
 	}
@@ -227,6 +246,8 @@ func (m *moviePicker) emptyBrowseHint() string {
 		return "No watchlist titles to show. Press r to refresh or / to search."
 	case movieWatched:
 		return "No watched movies to show. Press r to refresh or / to search."
+	case movieInProgress:
+		return "No shows in progress. Press r to refresh or / to search."
 	default:
 		return "No recent releases to show. Press r to refresh or / to search."
 	}

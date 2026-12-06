@@ -146,13 +146,10 @@ func (m *moviePicker) updateWithPreview(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case movieHistoryStatusMsg:
 		if valid(msg.generation) && m.connected && msg.key == p.focus.title {
-			if m.status.history == nil {
-				m.status.history = make(map[previewID]movieHistoryStatus)
-			}
 			if msg.err != nil {
 				msg.status = movieHistoryStatus{retry: time.Now().Add(statusBackoff)}
 			}
-			m.status.history[msg.key] = msg.status
+			m.status.rememberHistory(msg.key, msg.status)
 		}
 		return m, nil
 	case movieDetailMsg:

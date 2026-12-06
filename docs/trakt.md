@@ -16,7 +16,7 @@ Anime, Movies & TV, and release providers use the same browser. **:** opens comm
 
 ## Browse movies and shows
 
-Movies & TV opens on **My Watchlist**, even if empty. **/** searches Trakt for movies and TV series; `ani --movies Breaking Bad` opens those search results directly. Use **v** to cycle **My Watchlist → Recent Releases → Watched Movies**, or pick any shelf from **: → View**. **Watched Movies** lists the distinct films you have marked watched on Trakt, not just the last 20 plays. For dated movie and episode plays, `ani trakt history` still shows recent activity. **Recent Releases** covers Trakt’s public release calendars for the last seven UTC dates: movie releases and new-series premieres, not new uploads at a playback provider. Search, releases, and episode lists require the app client ID but not a linked personal account; the two personal shelves do require sign-in.
+Movies & TV opens on **My Watchlist**, even if empty. **/** searches Trakt for movies and TV series; `ani --movies Breaking Bad` opens those search results directly. Use **v** to cycle **My Watchlist → Recent Releases → Watched Movies → In Progress**, or pick any shelf from **: → View**. **Watched Movies** lists the distinct films you have marked watched on Trakt, not just the last 20 plays. **In Progress** uses Trakt's Up Next list for shows you've started, independently of your watchlist. For dated movie and episode plays, `ani trakt history` shows recent activity. **Recent Releases** covers Trakt’s public release calendars for the last seven UTC dates: movie releases and new-series premieres, not new uploads at a playback provider. Search, releases, and episode lists require the app client ID but not a linked personal account; the personal shelves require sign-in.
 
 When connected, the selection preview shows **Watched** and **My Watchlist** separately for a movie. For a series it shows watched vs. aired episode counts; on an episode it shows that episode’s watched status and the **series’** watchlist membership. A pending or unavailable account read is not treated as “no.” Browsing or opening commands never marks anything watched. Press **r** on a shelf to refresh.
 
@@ -30,7 +30,17 @@ Only choosing **Play** (or playing with a subtitle file) asks FlixHQ for a strea
 
 ## Track a selection
 
-In **Movies & TV**, search with **/**, enter a title and press **Enter**. Highlight a result and press **Space** for its **Actions**, or press **:** and search for `add` or `watched`. Choose **Add to My Watchlist** to save the movie for later, or **Mark movie as watched** to record it in your history. The direct shortcuts are **w** for watchlist and **m** for watched. For a series, add the series to your watchlist or select a specific episode before marking it watched. The picker already knows the chosen Trakt ID. Press **Enter** to confirm that exact item, or **Esc** to cancel. There is no second title search or match selection. A series watchlist entry refers to the series; a watched entry refers only to the selected season/episode, never an entire series. Playback, closing `mpv`, and `--dry-run` never mark anything watched. This records watch history, not a playback timestamp.
+In **Movies & TV**, search with **/**, enter a title and press **Enter**. Highlight a result and press **Space** for its **Actions**, or press **:** and search for `add` or `watched`. Choose **Add to My Watchlist** to save the movie for later, or **Mark movie as watched** to record it in your history. The direct shortcuts are **w** for watchlist and **m** for watched. For a series, add the series to your watchlist or select a specific episode before marking it watched. The picker already knows the chosen Trakt ID. Press **Enter** to confirm that exact item, or **Esc** to cancel. There is no second title search or match selection. A series watchlist entry refers to the series; a watched entry refers only to the selected season/episode, never an entire series. Manual marking works even if automatic tracking is off.
+
+### When playback counts
+
+By default, ani records an identified movie or episode after you play **at least 90% of its unique timeline in one mpv session** while connected. You can quit during the credits if you've reached the threshold. Seeking to the credits skips that time; replaying a scene counts it only once. Separate sessions are not combined. Downloads, dry runs, failed playback, and unknown duration or coverage do not trigger account updates. To disable automatic updates for both Trakt and MAL, set `"auto_track": false` in `ani/config.json` in your OS user config directory.
+
+- **Movie:** After confirming the movie in your Trakt history, ani removes it from My Watchlist if it is still there. A cleanup error does not undo confirmed history.
+- **TV:** Only the selected episode is marked watched. The picker can highlight a verified next unwatched aired episode; it never autoplays. **Caught up** on an ongoing show is not **Series complete**. Ani explicitly removes a series only if Trakt confirms it has ended and every regular episode is watched. Trakt may change watchlist membership itself; ani does not add a show back. Use **In Progress** to find started shows.
+- **Anime:** MAL advances only for the next consecutive, identified episode, not for a batch, a rewatch or a skipped episode. The final episode still prompts before setting the whole title's status to completed.
+
+This records watch history, not a resume timestamp.
 
 ## Privacy and disconnecting
 

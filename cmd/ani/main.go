@@ -74,16 +74,17 @@ func run(args []string) error {
 		group, quality = cfg.HianimeGroup, cfg.HianimeQuality
 	}
 	o := &app.Options{
-		Debug:   debug,
-		DryRun:  dryRun,
-		Group:   group,
-		Quality: quality,
-		Sort:    ui.NormalizeSort(cfg.Sort),
-		Player:  app.OrDefault(cfg.Player, "mpv"),
-		Dir:     cfg.Dir,
-		Query:   cli.Query,
-		Movies:  cli.Movies,
-		Source:  app.OrDefault(cfg.Source, "torrent"),
+		Debug:     debug,
+		DryRun:    dryRun,
+		AutoTrack: cfg.AutoTrack,
+		Group:     group,
+		Quality:   quality,
+		Sort:      ui.NormalizeSort(cfg.Sort),
+		Player:    app.OrDefault(cfg.Player, "mpv"),
+		Dir:       cfg.Dir,
+		Query:     cli.Query,
+		Movies:    cli.Movies,
+		Source:    app.OrDefault(cfg.Source, "torrent"),
 	}
 	runErr := app.Run(o)
 

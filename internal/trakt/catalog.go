@@ -288,14 +288,25 @@ func (c *Client) recentReleases(ctx context.Context, now time.Time) ([]Title, er
 // Episodes uses Trakt's all-seasons expansion, not a streaming provider's
 // directory. Return numbered episodes and specials in season/episode order.
 func (c *Client) Episodes(ctx context.Context, show Title) ([]Episode, error) {
+	return c.episodes(ctx, show, false)
+}
+
+// A final cleanup uses the canonical inventory including unaired/undated regular
+// episodes, not just the aired episodes returned by authenticated progress.
+func (c *Client) episodes(ctx context.Context, show Title, verifyRegular bool) ([]Episode, error) {
 	if show.Kind != "series" || show.ID <= 0 {
 		return nil, errors.New("Trakt: episode lookup requires a confirmed series ID")
 	}
 	var seasons []struct {
-		Number   *int
-		Episodes []mediaEpisode
+		Number       *int
+		EpisodeCount *int `json:"episode_count"`
+		Aired        *int `json:"aired_episodes"`
+		Episodes     []mediaEpisode
 	}
 	path := fmt.Sprintf("/shows/%d/seasons?extended=episodes", show.ID)
+	if verifyRegular {
+		path += ",full"
+	}
 	if err := c.do(ctx, http.MethodGet, path, nil, &seasons, false); err != nil {
 		return nil, err
 	}
@@ -305,17 +316,30 @@ func (c *Client) Episodes(ctx context.Context, show Title) ([]Episode, error) {
 	var episodes []Episode
 	byNumber := make(map[[2]int]int)
 	byID := make(map[int][2]int)
+	regularSeasons := make(map[int]bool)
 	for _, s := range seasons {
+		if verifyRegular && s.Number != nil {
+			if *s.Number == 0 {
+				continue // Specials are never required, even if missing metadata.
+			}
+			if regularSeasons[*s.Number] || len(s.Episodes) == 0 || s.EpisodeCount == nil || *s.EpisodeCount != len(s.Episodes) || s.Aired == nil || *s.Aired != len(s.Episodes) {
+				return nil, errors.New("Trakt: regular season inventory is incomplete or not fully aired")
+			}
+			regularSeasons[*s.Number] = true
+		}
 		if s.Number == nil || *s.Number < 0 || s.Episodes == nil {
 			return nil, errors.New("Trakt: missing season or episode data")
 		}
 		for _, e := range s.Episodes {
+			if verifyRegular && !e.consistentWithAiredProgress() {
+				return nil, errors.New("Trakt: episode air date conflicts with aired progress")
+			}
 			if e.Season == nil || *e.Season != *s.Number || e.Number <= 0 || e.IDs.Trakt <= 0 {
 				return nil, errors.New("Trakt: incomplete episode identity")
 			}
 			n := [2]int{*e.Season, e.Number}
 			id := e.IDs.Trakt
-			if prior, ok := byID[id]; ok && prior == n {
+			if prior, ok := byID[id]; ok && prior == n && !verifyRegular {
 				continue
 			}
 			if _, used := byID[id]; used || byNumber[n] != 0 {

@@ -13,13 +13,13 @@ import (
 
 type movieAccountStub struct {
 	*trackerStub
-	connected              bool
-	login                  func(context.Context, func(string, string)) error
-	logoutErr              error
-	logouts                int
-	shelf, films           []trakt.Title
-	shelfErr, filmsErr     error
-	shelfCalls, filmsCalls int
+	connected                            bool
+	login                                func(context.Context, func(string, string)) error
+	logoutErr                            error
+	logouts                              int
+	shelf, films, started                []trakt.Title
+	shelfErr, filmsErr, startedErr       error
+	shelfCalls, filmsCalls, startedCalls int
 }
 
 func (a *movieAccountStub) Watchlist(context.Context) ([]trakt.Title, error) {
@@ -29,6 +29,10 @@ func (a *movieAccountStub) Watchlist(context.Context) ([]trakt.Title, error) {
 func (a *movieAccountStub) WatchedMovies(context.Context) ([]trakt.Title, error) {
 	a.filmsCalls++
 	return a.films, a.filmsErr
+}
+func (a *movieAccountStub) InProgress(context.Context) ([]trakt.Title, error) {
+	a.startedCalls++
+	return a.started, a.startedErr
 }
 func (a *movieAccountStub) IsWatched(context.Context, trakt.Title, int, int) (bool, error) {
 	return false, errors.New("no movie history fixture")
@@ -101,7 +105,7 @@ func TestMovieWelcomeAndSourceRoundTrip(t *testing.T) {
 	if m.Init() != nil || m.cancel != nil || catalog.lastQuery != "" {
 		t.Fatal("signed-out entry should offer login before doing any work")
 	}
-	for _, part := range []string{"Source: Movies & TV", "Catalog: Trakt", "Account: signed out", "Connect Trakt", "Continue without an account"} {
+	for _, part := range []string{"Source: Movies & TV", "Catalog: Trakt", "Account: signed out", "Connect Trakt", "Continue without an account", "90%", "auto_track: false"} {
 		if !strings.Contains(m.View(), part) {
 			t.Errorf("missing %q on first entry: %s", part, m.View())
 		}

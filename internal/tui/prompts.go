@@ -25,7 +25,7 @@ type completedPhase int
 
 const (
 	phaseConfirm completedPhase = iota
-	phaseDone // green success flash; auto-closes after SuccessFlashHold
+	phaseDone                   // green success flash; auto-closes after SuccessFlashHold
 )
 
 // completedPrompt is a two-phase centered modal: confirm, then a green success
@@ -73,7 +73,8 @@ func (m *completedPrompt) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 func (m *completedPrompt) View() string {
 	if m.phase == phaseDone {
-		body := SuccessStyle.Render("✓ Marked \"" + clip(m.title, 48) + "\" completed on MAL")
+		// This is the user's decision, not an acknowledgment from MAL.
+		body := SuccessStyle.Render("✓ Confirmed: mark \"" + clip(m.title, 48) + "\" completed")
 		return m.center(body)
 	}
 	question := lipgloss.NewStyle().Bold(true).Foreground(colorAccent).

@@ -74,6 +74,74 @@ func TestMoviePickerNavigation(t *testing.T) {
 	}
 }
 
+func TestMoviePlaybackNoWriteRestoresRowAndDropsOldStatus(t *testing.T) {
+	for _, tc := range []struct {
+		name, notice string
+		err          error
+	}{
+		{"incomplete", "Stopped before completion; no history update.", nil},
+		{"manual", "Manual tracking: press m to mark watched.", nil},
+		{"dry run", "Dry run: no changes made.", nil},
+		{"failed player", "", errors.New("player failed")},
+		{"no evidence", "", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pick := trakt.Title{ID: 2, Kind: "movie", Name: "Selected"}
+			a := &movieAccountStub{trackerStub: &trackerStub{}, connected: true, shelf: []trakt.Title{{ID: 1, Kind: "movie", Name: "First"}, pick}}
+			m := newMoviePicker("", &movieFixture{}, a, nil, nil)
+			m.width, m.height = 100, 24
+			finishMovieLoad(t, m, m.Init())
+			m.Update(tea.KeyMsg{Type: tea.KeyDown})
+			stale := movieWatchlistStatusMsg{generation: m.preview.generation, ids: statusSet(a.shelf)}
+			m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+			m.afterPlayback(MoviePlaybackResult{Notice: tc.notice}, tc.err)
+			m.Update(stale) // a delayed response from before leaving for playback
+			if m.play || m.view != movieWatchlist || m.titles[m.cursor[movieTitles]] != pick || m.Init() != nil || a.shelfCalls != 1 {
+				t.Fatal("no-write outcome changed the shelf, cursor or playback state")
+			}
+			if m.status.watchlist != nil || m.preview.cancel != nil || a.watched+a.watchlist+len(a.episodes) != 0 {
+				t.Fatal("old status or a new history write on resume")
+			}
+			if m.notice != tc.notice || !strings.Contains(m.View(), tc.notice) || strings.Contains(m.View(), "Finished watching?") || tc.err != nil && !strings.Contains(m.View(), tc.err.Error()) {
+				t.Fatalf("wrong outcome feedback: %s", m.View())
+			}
+		})
+	}
+}
+
+func TestMoviePlaybackRefreshKeepsPartialFeedback(t *testing.T) {
+	pick := trakt.Title{Kind: "movie", ID: 15, Name: "Selected"}
+	for _, tc := range []struct {
+		name   string
+		result MoviePlaybackResult
+		err    error
+	}{
+		{"confirmed", MoviePlaybackResult{Notice: "History synced; watchlist entry removed.", HistoryConfirmed: true}, nil},
+		{"partial", MoviePlaybackResult{Notice: "History synced.", HistoryConfirmed: true}, errors.New("watchlist cleanup failed")},
+		{"uncertain", MoviePlaybackResult{WriteUncertain: true}, errors.New("history update not confirmed")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := &movieAccountStub{trackerStub: &trackerStub{}, connected: true, shelf: []trakt.Title{pick}}
+			m := newMoviePicker("", &movieFixture{}, a, nil, nil)
+			finishMovieLoad(t, m, m.Init())
+			m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+			m.afterPlayback(tc.result, tc.err)
+			a.shelf = nil // only the server's readback can establish removal
+			refresh := m.Init()
+			if m.status.watchlist != nil || len(m.titles) != 0 || !m.shelfStale || refresh == nil {
+				t.Fatal("kept stale watchlist evidence or failed to schedule a reload")
+			}
+			finishMovieLoad(t, m, refresh)
+			if m.shelfStale || m.view != movieWatchlist || m.cursor[movieTitles] != 0 || len(m.titles) != 0 || a.shelfCalls != 2 || a.watched+a.watchlist != 0 {
+				t.Fatal("did not read back current membership exactly once")
+			}
+			if !strings.Contains(m.View(), tc.result.Notice) || tc.err != nil && !strings.Contains(m.View(), tc.err.Error()) {
+				t.Fatalf("shelf refresh hid the playback outcome: %s", m.View())
+			}
+		})
+	}
+}
+
 func TestMovieSearchCancelRetryAndEmpty(t *testing.T) {
 	f := &movieFixture{err: errors.New("catalog unavailable")}
 	m := &moviePicker{MovieState: &MovieState{initial: true, query: []rune("Test")}, catalog: f}

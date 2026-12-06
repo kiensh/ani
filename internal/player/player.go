@@ -11,60 +11,16 @@ import (
 	"syscall"
 )
 
-// RunPlay streams the release via webtorrent into the given player.
-// --not-on-top stops webtorrent from forcing the player window on top.
-// For mpv, the window/media title is set to the release title via a temp
-// include file (webtorrent splits --player-args on spaces, so the spaced title
-// can't be passed directly).
+// RunPlay streams the release via webtorrent without measuring it.
 func RunPlay(magnet, title, player string, dryRun bool) error {
-	if player == "" {
-		player = "mpv"
-	}
-	if magnet == "" {
-		return fmt.Errorf("release has no magnet URI")
-	}
-	args := []string{"--not-on-top", "--" + player}
-	if player == "mpv" && title != "" {
-		if p, cleanup, ok := WriteMpvTitleConfig(title); ok {
-			defer cleanup()
-			args = append(args, "--player-args=--include="+p)
-		}
-	}
-	args = append(args, magnet)
-	return RunWithSignals(exec.Command("webtorrent", args...), dryRun)
+	_, err := playTorrent(magnet, title, player, dryRun, false)
+	return err
 }
 
-// RunPlayURL passes a stream URL to mpv: direct HLS for HiAnime, or a Vidmoly
-// embed that mpv opens with its yt-dlp hook. Unlike RunPlay, neither needs a
-// torrent client. Preserve the provider's referrer and optional subtitle URL or file path.
+// RunPlayURL plays a direct stream without measuring it.
 func RunPlayURL(streamURL, title, referer, subURL, player string, dryRun bool) error {
-	if player == "" {
-		player = "mpv"
-	}
-	if streamURL == "" {
-		return fmt.Errorf("release has no stream URL")
-	}
-	args := []string{"--force-media-title=" + title}
-	if referer != "" {
-		args = append(args, "--referrer="+referer)
-	}
-	if subURL != "" {
-		args = append(args, "--sub-file="+subURL)
-	}
-	args = append(args, streamURL)
-	return RunWithSignals(exec.Command(player, args...), dryRun)
-}
-
-// WriteMpvTitleConfig writes an mpv include file setting the window and media
-// title. Returns the path and a cleanup func.
-func WriteMpvTitleConfig(title string) (path string, cleanup func(), ok bool) {
-	f, err := os.CreateTemp("", "ani-mpv-*.conf")
-	if err != nil {
-		return "", nil, false
-	}
-	fmt.Fprintf(f, "title=%s\nforce-media-title=%s\n", title, title)
-	f.Close()
-	return f.Name(), func() { os.Remove(f.Name()) }, true
+	_, err := playURL(streamURL, title, referer, subURL, player, dryRun, false)
+	return err
 }
 
 // RunDownload fetches the release via aria2c, exiting after download (--seed-time=0).
@@ -114,20 +70,24 @@ func RunWithSignals(cmd *exec.Cmd, dryRun bool) error {
 		fmt.Fprintf(os.Stderr, "DEBUG exec %s\n", ShellQuote(cmd.Args))
 		return nil
 	}
+	return runWithSignals(cmd, func(sig os.Signal) error { return cmd.Process.Signal(sig) })
+}
+
+func runWithSignals(cmd *exec.Cmd, forward func(os.Signal) error) error {
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
-	if err := cmd.Start(); err != nil {
-		return fmt.Errorf("start %s: %w", cmd.Args[0], err)
-	}
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
 	defer signal.Stop(sigCh)
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("start %s: %w", cmd.Args[0], err)
+	}
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
 	select {
 	case sig := <-sigCh:
-		_ = cmd.Process.Signal(sig)
+		_ = forward(sig)
 		<-done
 		return fmt.Errorf("interrupted: %v", sig)
 	case err := <-done:

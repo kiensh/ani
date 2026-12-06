@@ -101,11 +101,12 @@ func RunAnimePicker(source AnimeSource, query string, load AnimeLoad, applyStatu
 // backs the Space menu's "Copy Magnet URL"; latestEpisode backs the
 // "watched/aired/total" header; aired/health are the session-scoped caches
 // (aired counts; backend reachability for the down warning) (nil disables each).
-func RunReleasePicker(item *mal.Item, group, quality, sortName string, fetch func(int) []*playable.Release, disableEpisode bool, copyMagnet func(string) error, latestEpisode func(*mal.Item) float64, aired *AiredCache, health *ProviderHealth, defaultEpisode int, provider string, debug bool) (*Result, error) {
+func RunReleasePicker(item *mal.Item, group, quality, sortName string, fetch func(int) []*playable.Release, disableEpisode bool, copyMagnet func(string) error, latestEpisode func(*mal.Item) float64, aired *AiredCache, health *ProviderHealth, defaultEpisode int, provider string, debug bool, notice string) (*Result, error) {
 	if item == nil || fetch == nil {
 		return &Result{Quit: true}, nil
 	}
 	m := newReleasePicker(item, group, quality, sortName, fetch, disableEpisode, copyMagnet, latestEpisode, aired, defaultEpisode, debug)
+	m.toast = notice      // feedback from the previous play or download
 	m.provider = provider // drives the palette's provider switch (● active marker)
 	m.health = health     // drives the backend-down warning line (nil-safe)
 	p := tea.NewProgram(m, tea.WithAltScreen())
