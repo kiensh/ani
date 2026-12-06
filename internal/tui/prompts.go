@@ -1,18 +1,35 @@
 package tui
 
 import (
+	"fmt"
 	"time"
 
+	"ani/internal/trakt"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 )
 
-// RunCompletedPrompt launches a centered modal asking whether to mark the anime
-// completed on MAL. On "yes" it shows a green success flash for ~1.4s before
-// closing, so the result is impossible to miss (previously it was a stderr log
-// after the prompt exited). Returns true for yes.
+// RunCompletedPrompt asks whether to set the whole anime's MAL status to completed.
 func RunCompletedPrompt(animeTitle string) (bool, error) {
-	m := &completedPrompt{title: animeTitle, phase: phaseConfirm, result: false}
+	return (&completedPrompt{title: animeTitle, question: "Mark as completed on MAL?"}).run()
+}
+
+// RunWatchedPrompt uses the same terminal dialog after a qualifying Trakt playback.
+// An affirmative answer is permission to send the update, not a successful write.
+func RunWatchedPrompt(t trakt.Title, ep *trakt.Episode, exitPercent int) (bool, error) {
+	return watchedPrompt(t, ep, exitPercent).run()
+}
+
+func watchedPrompt(t trakt.Title, ep *trakt.Episode, exitPercent int) *completedPrompt {
+	question, effect := "Mark as watched on Trakt?", "Remove from My Watchlist if listed."
+	if ep != nil {
+		question = fmt.Sprintf("Mark S%02dE%02d as watched on Trakt?", ep.Season, ep.Number)
+		effect = "Mark only this episode."
+	}
+	return &completedPrompt{title: movieTitleLabel(t), question: question, detail: fmt.Sprintf("Closed at %d%%. %s", exitPercent, effect)}
+}
+
+func (m *completedPrompt) run() (bool, error) {
 	p := tea.NewProgram(m, tea.WithAltScreen())
 	if _, err := p.Run(); err != nil {
 		return false, err
@@ -32,9 +49,9 @@ const (
 // flash. result is the user's decision (yes/no); the success phase is only
 // reached on yes.
 type completedPrompt struct {
-	title  string
-	phase  completedPhase
-	result bool // true = mark completed
+	title, question, detail string
+	phase                   completedPhase
+	result                  bool // user said yes; the caller performs the write
 
 	width, height int
 }
@@ -72,17 +89,20 @@ func (m *completedPrompt) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m *completedPrompt) View() string {
-	if m.phase == phaseDone {
-		// This is the user's decision, not an acknowledgment from MAL.
-		body := SuccessStyle.Render("✓ Confirmed: mark \"" + clip(m.title, 48) + "\" completed")
-		return m.center(body)
+	width := 54
+	if m.width > 0 {
+		width = clamp(m.width-6, 1, width)
 	}
-	question := lipgloss.NewStyle().Bold(true).Foreground(colorAccent).
-		Render("Mark as completed on MAL?")
-	subject := lipgloss.NewStyle().Faint(true).Render(clip(m.title, 48))
-	opts := lipgloss.NewStyle().Render("[Y] yes    [n] no  (Esc = no)")
-	body := ModalBorderStyle.Render(lipgloss.JoinVertical(lipgloss.Center,
-		question, "", subject, "", opts))
+	if m.phase == phaseDone {
+		// This acknowledges the decision, not a remote write.
+		return m.center(SuccessStyle.Render(wrap("✓ Confirmed: "+m.title, width)))
+	}
+	lines := []string{HeaderStyle.Render(wrap(m.question, width)), "", wrapTwoLines(m.title, width)}
+	if m.detail != "" {
+		lines = append(lines, FaintStyle.Render(wrap(m.detail, width)))
+	}
+	lines = append(lines, "", wrap("[Y / Enter] Yes     [N / Esc] No", width))
+	body := ModalBorderStyle.Render(lipgloss.JoinVertical(lipgloss.Center, lines...))
 	return m.center(body)
 }
 

@@ -59,7 +59,15 @@ func TestMoviePlaybackWriteGate(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			a := &playbackAccount{connected: !tc.signedOut, outcome: trakt.Completion{HistoryConfirmed: true}}
 			opt := &Options{DryRun: tc.dry, AutoTrack: !tc.readOnly}
-			r, err := playAndTrackMovie(t.Context(), opt, a, tc.title, tc.ep, func(measure bool) (player.WatchResult, error) {
+			prompts := 0
+			confirm := func(title trakt.Title, episode *trakt.Episode, percent int) (bool, error) {
+				prompts++
+				if title.ID != tc.title.ID || title.Kind != tc.title.Kind || episode != tc.ep || percent != int(tc.watch.Fraction*100) || a.writes != 0 {
+					t.Fatalf("unexpected confirmation for %+v, %+v at %d%% (prior writes=%d)", title, episode, percent, a.writes)
+				}
+				return true, nil
+			}
+			r, err := playAndTrackMovie(t.Context(), opt, a, tc.title, tc.ep, confirm, func(measure bool) (player.WatchResult, error) {
 				if measure != tc.wantMeasure {
 					t.Fatalf("measure=%v, want %v", measure, tc.wantMeasure)
 				}
@@ -71,8 +79,8 @@ func TestMoviePlaybackWriteGate(t *testing.T) {
 				}
 				return tc.watch, nil
 			})
-			if (err != nil) != tc.failed || r.HistoryConfirmed != tc.wantWrite || a.writes > 1 || (a.writes == 1) != tc.wantWrite {
-				t.Fatalf("writes=%d result=%+v err=%v", a.writes, r, err)
+			if (err != nil) != tc.failed || r.HistoryConfirmed != tc.wantWrite || a.writes > 1 || (a.writes == 1) != tc.wantWrite || prompts != a.writes {
+				t.Fatalf("prompts=%d writes=%d result=%+v err=%v", prompts, a.writes, r, err)
 			}
 			if tc.wantWrite && (a.title.Kind != tc.title.Kind || a.title.ID != tc.title.ID || a.episode != tc.ep) {
 				t.Fatalf("wrong target: %+v %+v", a.title, a.episode)
@@ -81,10 +89,40 @@ func TestMoviePlaybackWriteGate(t *testing.T) {
 	}
 }
 
+func TestPlaybackDoesNotWriteWithoutConfirmation(t *testing.T) {
+	promptErr := errors.New("terminal closed")
+	for _, tc := range []struct {
+		name            string
+		yes, disconnect bool
+		err             error
+	}{
+		{name: "No or Esc"},
+		{name: "dialog failed", yes: true, err: promptErr},
+		{name: "signed out while deciding", yes: true, disconnect: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := &playbackAccount{connected: true}
+			prompts := 0
+			confirm := func(trakt.Title, *trakt.Episode, int) (bool, error) {
+				prompts++
+				if tc.disconnect {
+					a.connected = false
+				}
+				return tc.yes, tc.err
+			}
+			r, err := playAndTrackMovie(t.Context(), &Options{AutoTrack: true}, a, trakt.Title{Kind: "movie", ID: 12}, nil, confirm, func(bool) (player.WatchResult, error) { return player.WatchResult{Known: true, Fraction: .95}, nil })
+			if !errors.Is(err, tc.err) || prompts != 1 || a.writes != 0 || r.HistoryConfirmed || r.WriteUncertain || r.Next != nil || (err == nil && r.Notice == "") {
+				t.Fatalf("prompts=%d writes=%d result=%+v err=%v", prompts, a.writes, r, err)
+			}
+		})
+	}
+}
+
 func TestPlaybackPreservesPartialTraktResult(t *testing.T) {
 	cause := errors.New("cleanup response lost")
 	a := &playbackAccount{connected: true, outcome: trakt.Completion{HistoryConfirmed: true, WriteUncertain: true}, err: cause}
-	r, err := playAndTrackMovie(t.Context(), &Options{AutoTrack: true}, a, trakt.Title{Kind: "movie", ID: 12}, nil, func(bool) (player.WatchResult, error) { return player.WatchResult{Known: true, Fraction: .95}, nil })
+	confirm := func(trakt.Title, *trakt.Episode, int) (bool, error) { return true, nil }
+	r, err := playAndTrackMovie(t.Context(), &Options{AutoTrack: true}, a, trakt.Title{Kind: "movie", ID: 12}, nil, confirm, func(bool) (player.WatchResult, error) { return player.WatchResult{Known: true, Fraction: .95}, nil })
 	if !errors.Is(err, cause) || a.writes != 1 || !r.HistoryConfirmed || !r.WriteUncertain || strings.Contains(r.Notice, "Removed") {
 		t.Fatalf("writes=%d result=%+v err=%v", a.writes, r, err)
 	}
@@ -136,16 +174,18 @@ mp.add_timeout(15, function() mp.commandv('quit', 10) end) -- EOF never reached
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
-		name, config, key string
-		wantWrites        int
-		seedResume        bool
+		name, config, key   string
+		wantWrites          int
+		seedResume, decline bool
 	}{
-		{"only credits", "start=90%\n", "", 1, false}, {"full playback", "", "", 1, false},
-		{"native window close", "keep-open=yes\n", "CLOSE_WIN", 1, false},
-		{"raw Cmd-W", "keep-open=yes\nmacos-menu-shortcuts=no\n", "Meta+w", 1, false},
-		{"raw Cmd-W at credits while paused", "pause=yes\nmacos-menu-shortcuts=no\nstart=95%\n", "Meta+w", 1, false},
-		{"close below threshold while paused", "pause=yes\nstart=80%\n", "CLOSE_WIN", 0, false},
-		{"reopen saved position and immediately close", "pause=yes\nresume-playback=yes\nwatch-later-dir=~~/watch_later\n", "CLOSE_WIN", 1, true},
+		{name: "only credits", config: "start=90%\n", wantWrites: 1},
+		{name: "full playback", wantWrites: 1},
+		{name: "native window close", config: "keep-open=yes\n", key: "CLOSE_WIN", wantWrites: 1},
+		{name: "raw Cmd-W", config: "keep-open=yes\nmacos-menu-shortcuts=no\n", key: "Meta+w", wantWrites: 1},
+		{name: "raw Cmd-W at credits while paused", config: "pause=yes\nmacos-menu-shortcuts=no\nstart=95%\n", key: "Meta+w", wantWrites: 1},
+		{name: "close below threshold while paused", config: "pause=yes\nstart=80%\n", key: "CLOSE_WIN"},
+		{name: "reopen saved position and confirm", config: "pause=yes\nresume-playback=yes\nwatch-later-dir=~~/watch_later\n", key: "CLOSE_WIN", seedResume: true, wantWrites: 1},
+		{name: "reopen saved position and decline", config: "pause=yes\nresume-playback=yes\nwatch-later-dir=~~/watch_later\n", key: "CLOSE_WIN", seedResume: true, decline: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.key == "Meta+w" && runtime.GOOS != "darwin" {
@@ -164,14 +204,22 @@ mp.add_timeout(15, function() mp.commandv('quit', 10) end) -- EOF never reached
 				}
 			}
 			a := &playbackAccount{connected: true, outcome: trakt.Completion{HistoryConfirmed: true, Removed: true}}
-			r, err := playAndTrackMovie(t.Context(), &Options{AutoTrack: true}, a, movie, nil, func(measure bool) (player.WatchResult, error) {
+			prompts := 0
+			confirm := func(title trakt.Title, ep *trakt.Episode, percent int) (bool, error) {
+				prompts++
+				if a.writes != 0 || percent < 90 || title.ID != movie.ID || ep != nil {
+					t.Fatalf("unexpected prompt for %+v, %+v at %d%% (prior writes=%d)", title, ep, percent, a.writes)
+				}
+				return !tc.decline, nil
+			}
+			r, err := playAndTrackMovie(t.Context(), &Options{AutoTrack: true}, a, movie, nil, confirm, func(measure bool) (player.WatchResult, error) {
 				if !measure {
 					t.Fatal("observer disabled")
 				}
 				return player.RunTrackedPlayURL(clip, movie.Name, "", "", mpv, false)
 			})
-			if err != nil || a.writes != tc.wantWrites || r.HistoryConfirmed != (tc.wantWrites == 1) || (a.writes == 1 && (a.title.ID != movie.ID || a.episode != nil)) {
-				t.Fatalf("writes=%d result=%+v err=%v", a.writes, r, err)
+			if err != nil || prompts > 1 || (prompts == 1) != (tc.wantWrites == 1 || tc.decline) || a.writes != tc.wantWrites || r.HistoryConfirmed != (tc.wantWrites == 1) || (a.writes == 1 && (a.title.ID != movie.ID || a.episode != nil)) {
+				t.Fatalf("prompts=%d writes=%d result=%+v err=%v", prompts, a.writes, r, err)
 			}
 		})
 	}

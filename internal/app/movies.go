@@ -29,7 +29,7 @@ func browseMovies(opt *Options, state *tui.MovieState) (tui.MediaSource, error) 
 			fmt.Fprintf(os.Stderr, "FlixHQ: looking for a playback source for %s…\n", t.Name)
 		}
 		ctx := context.Background()
-		return playAndTrackMovie(ctx, opt, catalog, t, ep, func(track bool) (player.WatchResult, error) {
+		return playAndTrackMovie(ctx, opt, catalog, t, ep, tui.RunWatchedPrompt, func(track bool) (player.WatchResult, error) {
 			var watch player.WatchResult
 			err := playTraktMovie(ctx, flixhq.New(), t, ep, choose, subtitleFile, os.Stderr, func(r *playable.Release) error {
 				AnnouncePick(r)

@@ -227,7 +227,7 @@ func (m *moviePicker) accountView() string {
 		if m.connected {
 			connect, skip = "Reauthorize Trakt", "Keep current account"
 		}
-		lines = []string{TitleStyle.Render("Trakt account (optional)"), "By default, closing mpv at 90% or later marks the movie or episode watched, even after a resume or seek.", "Completed titles may leave your watchlist. Set auto_track: false for manual tracking.", "Browsing and playback never require an account.", ""}
+		lines = []string{TitleStyle.Render("Trakt account (optional)"), "Close mpv at 90% or later to be asked whether to mark the movie or episode watched.", "Only Yes updates Trakt. Set auto_track: false to skip these prompts.", "Browsing and playback never require an account.", ""}
 		if m.dialog.skip {
 			lines = append(lines, "  "+connect, SelectedStyle.Render(CursorGlyph+skip))
 		} else {

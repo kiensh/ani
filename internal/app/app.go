@@ -944,8 +944,9 @@ Anime provider: set "source" in config.json to "torrent" (default: AnimeTosho to
           via webtorrent) or "hianime" (hianime.fm streaming via mpv — sub/dub +
           quality selection in the release picker).
 
-Tracking: With a linked account, closing mpv at 90% or later can mark an item watched,
-          even after resuming or seeking. Downloads and dry runs never update progress.
+Tracking: With Trakt connected, closing mpv at 90% or later asks whether to mark the
+          movie or episode watched. No or Esc skips it. Anime keeps its MAL progress
+          rules. Downloads and dry runs never update progress.
           Set "auto_track": false in config.json to use manual tracking only.
 
 Config: ani/config.json in your OS user config directory (player, dir, filters, source, auto_track)`)

@@ -25,7 +25,7 @@ func incompleteNotice(w player.WatchResult) string {
 // Keep the account untouched on every unmeasured or failed exit. Take the
 // membership snapshot before launch as well as after: signing in after a film
 // has already started doesn't turn an untracked play into a history write.
-func playAndTrackMovie(ctx context.Context, opt *Options, account completionAccount, t trakt.Title, ep *trakt.Episode, launch func(bool) (player.WatchResult, error)) (tui.MoviePlaybackResult, error) {
+func playAndTrackMovie(ctx context.Context, opt *Options, account completionAccount, t trakt.Title, ep *trakt.Episode, confirm func(trakt.Title, *trakt.Episode, int) (bool, error), launch func(bool) (player.WatchResult, error)) (tui.MoviePlaybackResult, error) {
 	var r tui.MoviePlaybackResult
 	identified := t.ID > 0 && ((t.Kind == "movie" && ep == nil) || (t.Kind == "series" && ep != nil && ep.ID > 0 && ep.Season >= 0 && ep.Number > 0))
 	eligible := !opt.DryRun && opt.AutoTrack && identified && account.Connected()
@@ -43,7 +43,20 @@ func playAndTrackMovie(ctx context.Context, opt *Options, account completionAcco
 	case !watch.Completed():
 		r.Notice = incompleteNotice(watch) + " Use m to mark manually."
 	default:
-		// This timeout starts after playback, not before the player opens.
+		// The exit position makes the item eligible for a prompt, never a write.
+		// Start the sync timeout only after the user has made their decision.
+		yes, err := confirm(t, ep, int(watch.Fraction*100))
+		if err != nil {
+			return r, fmt.Errorf("could not confirm watched status; no Trakt update sent: %w", err)
+		}
+		if !yes {
+			r.Notice = "Skipped. Trakt history and watchlist unchanged."
+			return r, nil
+		}
+		if !account.Connected() {
+			r.Notice = "Trakt disconnected; no update sent."
+			return r, nil
+		}
 		syncCtx, stop := context.WithTimeout(ctx, 45*time.Second)
 		defer stop()
 		completion, syncErr := account.CompletePlayback(syncCtx, t, ep)

@@ -2471,17 +2471,6 @@ func fitPaneHeight(s string, maxLines int) string {
 	return strings.Join(lines, "\n")
 }
 
-func clip(s string, n int) string {
-	if n <= 0 {
-		return ""
-	}
-	r := []rune(s)
-	if len(r) <= n {
-		return s
-	}
-	return string(r[:n])
-}
-
 func wrap(s string, width int) string {
 	if width <= 0 {
 		return s
