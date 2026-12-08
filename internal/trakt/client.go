@@ -29,6 +29,8 @@ const (
 	maxResponseBytes   = 8 << 20
 )
 
+var errResponseTooLarge = errors.New("Trakt: response exceeds size limit")
+
 // Client uses a public client ID; it never needs a client secret.
 type Client struct {
 	clientID    string
@@ -165,7 +167,7 @@ func (c *Client) request(ctx context.Context, endpoint, method string, body, out
 		return resp.Header, requestError(ctx, err)
 	}
 	if len(data) > maxResponseBytes {
-		return resp.Header, errors.New("Trakt: response exceeds size limit")
+		return resp.Header, errResponseTooLarge
 	}
 	if json.Unmarshal(data, out) != nil {
 		return resp.Header, errors.New("Trakt: invalid JSON response")

@@ -90,15 +90,21 @@ func (c *Client) Watchlist(ctx context.Context) ([]Title, error) {
 }
 
 // WatchedMovies uses the authenticated, unpaginated watched aggregate, not a
-// limited page of plays. Request minimal embedded movies to keep large accounts
-// within the response budget. TitleDetails can hydrate the focused movie.
+// limited page of plays. Include poster URLs so the visible window can preload
+// artwork without waiting for a separate title lookup on each cursor move.
 func (c *Client) WatchedMovies(ctx context.Context) ([]Title, error) {
 	var rows []struct {
 		Type  string
 		Movie *mediaTitle
 		Plays *int
 	}
-	h, err := c.doWithHeaders(ctx, http.MethodGet, "/sync/watched/movies", nil, &rows, true)
+	const path = "/sync/watched/movies"
+	h, err := c.doWithHeaders(ctx, http.MethodGet, path+"?extended=images", nil, &rows, true)
+	if errors.Is(err, errResponseTooLarge) {
+		// Artwork is optional. A large library that fits without the image
+		// metadata must still be browsable; never use a truncated response.
+		h, err = c.doWithHeaders(ctx, http.MethodGet, path, nil, &rows, true)
+	}
 	if err != nil {
 		return nil, err
 	}

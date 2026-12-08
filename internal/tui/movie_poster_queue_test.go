@@ -53,6 +53,9 @@ func settlePosters(t *testing.T, m *moviePicker, cmd tea.Cmd) {
 		case posterDone:
 			_, more := m.Update(msg)
 			pending = append(pending, more)
+		case moviePreviewDue:
+			// Don't deliver the focused metadata/status lookup: neighbors should
+			// already warm from the URLs returned by the shelf itself.
 		default:
 			t.Fatalf("unexpected non-artwork command: %T", msg)
 		}
@@ -114,6 +117,33 @@ func TestPostersWarmVisibleMoviesAndSeriesWithoutFocus(t *testing.T) {
 	back.syncPosters()
 	if back.preview.art != "art: "+keys[0].url {
 		t.Fatal("Tab round-trip lost rendered artwork")
+	}
+}
+
+func TestWatchedShelfWarmsPostersBeforeCursorMoves(t *testing.T) {
+	m, calls := warmPicker(t, 60)
+	films := m.titles
+	for i := range films {
+		films[i].Overview = ""
+	} // images, not full summaries
+	films[1].Name = films[0].Name
+	a := &movieAccountStub{connected: true, films: films}
+	m.account, m.connected, m.catalog = a, true, &previewCatalog{}
+	load := m.showView(movieWatched)
+	_, work := m.Update(load())
+	settlePosters(t, m, work)
+	if len(calls) != moviePosterWindow || a.filmsCalls != 1 || len(m.catalog.(*previewCatalog).calls) != 0 {
+		t.Fatalf("before navigation: %d posters, %d watched shelf reads, unexpected detail lookup", len(calls), a.filmsCalls)
+	}
+	for _, film := range films[:moviePosterWindow] {
+		key := posterKey{url: film.PosterURL, cols: m.preview.focus.cols, rows: m.preview.focus.rows}
+		if calls[key] != 1 {
+			t.Fatalf("expected one render for visible movie %d, got %d", film.ID, calls[key])
+		}
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyDown})
+	if want := "art: " + films[1].PosterURL; m.preview.art != want || len(calls) != moviePosterWindow {
+		t.Fatalf("expected warmed frame for selected movie immediately, got %q", m.preview.art)
 	}
 }
 

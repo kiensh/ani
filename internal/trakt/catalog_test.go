@@ -174,12 +174,20 @@ func TestEpisodesRejectsAmbiguousOrMissingIdentities(t *testing.T) {
 }
 
 func TestWatchedMoviesAllTimeAggregate(t *testing.T) {
-	const path = "/sync/watched/movies"
+	const path = "/sync/watched/movies?extended=images"
 	var rows []string
 	var want []Title
 	for i := 1; i <= 35; i++ {
 		rows = append(rows, fmt.Sprintf(`{"plays":3,"movie":{"title":"Same name","year":%d,"ids":{"trakt":%d,"tmdb":%d}}}`, 1950+i, i, i+100))
 		want = append(want, Title{Kind: "movie", ID: i, Year: 1950 + i, Name: "Same name", TMDB: i + 100})
+	}
+	// Image URLs belong to canonical IDs, not names. Missing or untrusted
+	// posters must not drop the film from the watched aggregate.
+	for i, poster := range []string{"media.trakt.tv/movies/1/medium/poster.webp", "media.trakt.tv/movies/2/medium/poster.webp", "unrelated.invalid/image.jpg"} {
+		rows[i] = strings.Replace(rows[i], `"movie":{`, `"movie":{"images":{"poster":["`+poster+`"]},`, 1)
+		if i < 2 {
+			want[i].PosterURL = "https://" + poster
+		}
 	}
 	rows = append(rows, rows[0])
 	got, err := libraryClient(t, libGet(path, "["+strings.Join(rows, ",")+"]")).WatchedMovies(t.Context())
@@ -195,6 +203,16 @@ func TestWatchedMoviesAllTimeAggregate(t *testing.T) {
 		if got, err := libraryClient(t, call).WatchedMovies(t.Context()); got != nil || err == nil {
 			t.Fatalf("reported partial or unconfirmed watched state: %+v, %v", got, err)
 		}
+	}
+}
+
+func TestWatchedMoviesOversizedArtFallsBackToCompleteCompactList(t *testing.T) {
+	const path = "/sync/watched/movies"
+	const compact = `[{"plays":1,"movie":{"title":"A Film","ids":{"trakt":7}}}]`
+	c := libraryClient(t, libGet(path+"?extended=images", compact+strings.Repeat(" ", maxResponseBytes)), libGet(path, compact))
+	got, err := c.WatchedMovies(t.Context())
+	if err != nil || len(got) != 1 || got[0].ID != 7 {
+		t.Fatalf("compact fallback = %+v, %v", got, err)
 	}
 }
 
